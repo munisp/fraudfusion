@@ -320,3 +320,95 @@ class TestDashboard:
         assert body["active_journeys"] == 1
         assert body["kyc_by_status"] == [{"status": "manual_review", "count": 1}]
         assert body["fraud_by_type"] == [{"type": "identity", "count": 1}]
+
+
+def seed_scored_txn(db, tx="tx-ml-1", tenant="default"):
+    db.execute(
+        "INSERT INTO aml_scored_transactions (tenant_id, transaction_id,"
+        " customer_id, amount, risk_score, model_mode, model_name, model_version)"
+        " VALUES (:t, :tx, 'cust-1', 250000, 0.83, 'onnx', 'fraud_net', 'v3')",
+        {"t": tenant, "tx": tx})
+
+
+class TestInvestigatorDecisions:
+    """ML label feedback loop: investigator outcomes are the ONLY legitimate
+    source of training labels for continuous retraining."""
+
+    def test_decision_backfills_scored_label(self, db):
+        seed_scored_txn(db)
+        client = make_client(db)
+        resp = client.post("/api/v1/backoffice/investigator-decisions",
+                           json={"transaction_id": "tx-ml-1",
+                                 "confirmed_fraud": True, "notes": "mule ring"})
+        assert resp.status_code == 201
+        assert resp.json()["recorded"] is True
+        row = db.query_one(
+            "SELECT is_fraud, label_source FROM aml_scored_transactions"
+            " WHERE transaction_id = 'tx-ml-1'")
+        assert row["is_fraud"] is True
+        assert row["label_source"] == "investigator"
+
+    def test_decision_requires_scored_transaction(self, db):
+        client = make_client(db)
+        resp = client.post("/api/v1/backoffice/investigator-decisions",
+                           json={"transaction_id": "never-scored",
+                                 "confirmed_fraud": True})
+        assert resp.status_code == 404
+        assert "actually scored" in resp.json()["detail"]
+
+    def test_overturn_reapplies_label(self, db):
+        """Same analyst overturning their decision must re-apply the label
+        (trigger fires on UPDATE too, not just INSERT)."""
+        seed_scored_txn(db)
+        client = make_client(db)
+        client.post("/api/v1/backoffice/investigator-decisions",
+                    json={"transaction_id": "tx-ml-1", "confirmed_fraud": True})
+        resp = client.post("/api/v1/backoffice/investigator-decisions",
+                           json={"transaction_id": "tx-ml-1",
+                                 "confirmed_fraud": False,
+                                 "notes": "false positive — legitimate trader"})
+        assert resp.status_code == 201
+        row = db.query_one(
+            "SELECT is_fraud, label_source FROM aml_scored_transactions"
+            " WHERE transaction_id = 'tx-ml-1'")
+        assert row["is_fraud"] is False
+        assert row["label_source"] == "investigator"
+        decisions = db.query(
+            "SELECT confirmed_fraud FROM investigator_decisions"
+            " WHERE transaction_id = 'tx-ml-1'")
+        assert len(decisions) == 1  # upsert, not duplicate
+
+    def test_decision_is_audited(self, db):
+        seed_scored_txn(db)
+        client = make_client(db)
+        client.post("/api/v1/backoffice/investigator-decisions",
+                    json={"transaction_id": "tx-ml-1", "confirmed_fraud": True})
+        events = db.query(
+            "SELECT action, resource_id FROM backoffice_audit_ledger"
+            " WHERE event_type = 'investigator.decision'")
+        assert len(events) == 1
+        assert events[0]["action"] == "confirm_fraud"
+        assert events[0]["resource_id"] == "tx-ml-1"
+        assert verify_chain(db, tenant_id="default")["intact"] is True
+
+    def test_list_decisions(self, db):
+        seed_scored_txn(db, tx="tx-a")
+        seed_scored_txn(db, tx="tx-b")
+        client = make_client(db)
+        client.post("/api/v1/backoffice/investigator-decisions",
+                    json={"transaction_id": "tx-a", "confirmed_fraud": True})
+        client.post("/api/v1/backoffice/investigator-decisions",
+                    json={"transaction_id": "tx-b", "confirmed_fraud": False})
+        body = client.get("/api/v1/backoffice/investigator-decisions").json()
+        assert body["total"] == 2
+        assert {d["transaction_id"] for d in body["decisions"]} == {"tx-a", "tx-b"}
+        assert all(isinstance(d["decided_at"], str) for d in body["decisions"])
+        assert all(d["exported_to_lakehouse"] is False for d in body["decisions"])
+
+    def test_tenant_isolation(self, db):
+        seed_scored_txn(db, tx="tx-ml-1", tenant="other-tenant")
+        client = make_client(db)  # OPS principal is tenant "default"
+        resp = client.post("/api/v1/backoffice/investigator-decisions",
+                           json={"transaction_id": "tx-ml-1",
+                                 "confirmed_fraud": True})
+        assert resp.status_code == 404

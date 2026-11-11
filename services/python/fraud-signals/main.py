@@ -28,6 +28,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from detectors import DETECTORS  # noqa: E402
 from geo_enrich import enrich_agent_distance  # noqa: E402
+from ml_enrich import enrich_mule_score  # noqa: E402
 from store import get_store, now_iso  # noqa: E402
 
 log = logging.getLogger("fraud-signals")
@@ -182,6 +183,9 @@ def _evaluate(name: str, body: SignalRequest, mode: str) -> Dict[str, Any]:
     geo_note = None
     if name == "agent":
         score_payload, geo_note = enrich_agent_distance(body.payload, store)
+    ml_note = None
+    if name in ("app_scam", "mule"):
+        score_payload, ml_note = enrich_mule_score(score_payload)
 
     score, verdict, factors = detector(score_payload, events)
     if history_note:
@@ -190,6 +194,9 @@ def _evaluate(name: str, body: SignalRequest, mode: str) -> Dict[str, Any]:
     if geo_note:
         factors = factors + [{"code": "geo_enrichment",
                               "detail": geo_note, "weight": 0.0}]
+    if ml_note:
+        factors = factors + [{"code": "ml_enrichment",
+                              "detail": ml_note, "weight": 0.0}]
 
     audit_hash = None
     try:

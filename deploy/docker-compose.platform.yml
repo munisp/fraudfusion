@@ -168,6 +168,88 @@ services:
       - postgres
     restart: unless-stopped
 
+  # --- AML ML lane (profile: ml) --------------------------------------------
+  # Request path: aml-monitor (Go, :8081) -> model-router (A/B, :8200 in-net)
+  #   -> aml-ml-service (ONNX champion, :8100 in-net).
+  # aml-ml-service persists every score to aml_scored_transactions when
+  # DATABASE_URL is set (feedback loop: database/20261102_aml_feedback_loop.sql);
+  # backoffice investigator decisions close the loop into the lakehouse.
+  # Champion/challenger k8s deployments: deploy/kubernetes/aml-ml-service*.yaml.
+  # Compose runs the champion only; the router's challenger arm is pointed at
+  # the champion and the router honestly reports per-arm traffic.
+  aml-ml-service:
+    build:
+      context: ..
+      dockerfile: mlops/serving/Dockerfile
+    container_name: fraudfusion-aml-ml-service
+    profiles: ["ml"]
+    environment:
+      DATABASE_URL: postgresql://postgres:${POSTGRES_PASSWORD}@postgres:5432/fraudfusion
+      AML_MODEL_VERSION: ${AML_MODEL_VERSION:-v1}
+    volumes:
+      - ../ml:/app/ml:ro   # model artifacts (ml/artifacts/fraud_net/v1/...)
+    depends_on:
+      postgres: {condition: service_healthy}
+    ports: ["8100:8100"]
+    restart: unless-stopped
+
+  model-router:
+    build:
+      context: ..
+      dockerfile: mlops/serving/Dockerfile.model-router
+      args:
+        CHAMPION_URL: http://aml-ml-service:8100/v1/aml/score
+        # No challenger container in compose; point the arm at the champion.
+        CHALLENGER_URL: http://aml-ml-service:8100/v1/aml/score
+    container_name: fraudfusion-model-router
+    profiles: ["ml"]
+    depends_on:
+      - aml-ml-service
+    ports: ["8290:8200"]   # host 8290 (in-net 8200); land-verification owns 8200
+    restart: unless-stopped
+
+  # aml-monitor's only non-Postgres dependency: Redis for rate limiting and
+  # repository caching (a cache, not a store — Postgres stays the system of
+  # record). Scoped to the ml profile since only the AML lane needs it.
+  redis:
+    image: redis:7-alpine
+    container_name: fraudfusion-redis
+    profiles: ["ml"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  aml-monitor:
+    build: ../services/go/aml-monitor
+    container_name: fraudfusion-aml-monitor
+    profiles: ["ml"]
+    environment:
+      PORT: "8081"
+      APP_VERSION: ${APP_VERSION:-compose}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_USER: postgres
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_NAME: fraudfusion
+      # compose-local only: plaintext PG on the private network
+      DB_SSLMODE: disable
+      DB_ALLOW_INSECURE: "true"
+      AML_ML_SERVICE_URL: http://model-router:8200
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      KEYCLOAK_URL: ${KEYCLOAK_URL:-http://keycloak:8080}
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:-fraudfusion}
+      KEYCLOAK_INSECURE_HTTP: ${KEYCLOAK_INSECURE_HTTP:-true}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:3000}
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      model-router: {condition: service_started}
+    ports: ["8081:8081"]
+    restart: unless-stopped
+
   # --- optional Sedona geo-analytics batch runner (profile: geo-analytics) --
   # Platform-scale mule-ring clustering and agent off-location rollups
   # (intelligence/geo_analytics). Batch, not long-running — run one job:

@@ -67,6 +67,15 @@ def _now() -> str:
 # Request models (contract: backoffice-ui src/types/index.ts)
 # ---------------------------------------------------------------------------
 
+
+class InvestigatorDecisionRequest(BaseModel):
+    """Investigator fraud verdict for a scored transaction — the ONLY
+    legitimate source of training labels (feeds investigator_decisions,
+    consumed by mlops/lakehouse/ingest_labels.py)."""
+    transaction_id: str = Field(min_length=1, max_length=128)
+    confirmed_fraud: bool
+    notes: Optional[str] = None
+
 class LoginRequest(BaseModel):
     email: str
     password: str
@@ -871,6 +880,71 @@ def create_app() -> FastAPI:
                resource_type="user", resource_id=sub, action="revoke_sessions",
                severity="warning", details={"reason": payload.reason})
         return {"ok": True, "sub": sub}
+
+    # ------------- investigator decisions (ML label feedback loop) ---------
+    # The continuous-training loop (ml/train/continuous.py) retrains on real
+    # platform outcomes; this endpoint is where those outcomes enter the
+    # system. The AFTER INSERT trigger on investigator_decisions back-fills
+    # aml_scored_transactions.is_fraud atomically.
+
+    @app.post("/api/v1/backoffice/investigator-decisions", status_code=201)
+    def record_investigator_decision(
+        payload: InvestigatorDecisionRequest, request: Request,
+        principal: Principal = Depends(get_principal),
+        db: Database = Depends(get_db),
+    ) -> dict:
+        scored = db.query_one(
+            "SELECT 1 x FROM aml_scored_transactions"
+            " WHERE tenant_id = :t AND transaction_id = :tx",
+            {"t": principal.tenant_id, "tx": payload.transaction_id})
+        if not scored:
+            raise HTTPException(
+                status_code=404,
+                detail="transaction not found in aml_scored_transactions — "
+                       "labels can only attach to transactions the platform "
+                       "actually scored (honest provenance)")
+        db.execute(
+            "INSERT INTO investigator_decisions (tenant_id, transaction_id,"
+            " confirmed_fraud, decided_by, notes)"
+            " VALUES (:t, :tx, :cf, :by, :n)"
+            " ON CONFLICT (tenant_id, transaction_id, decided_by)"
+            " DO UPDATE SET confirmed_fraud = EXCLUDED.confirmed_fraud,"
+            " notes = EXCLUDED.notes, decided_at = now()",
+            {"t": principal.tenant_id, "tx": payload.transaction_id,
+             "cf": payload.confirmed_fraud, "by": principal.sub,
+             "n": payload.notes})
+        audit_ledger.append_event(
+            db, tenant_id=principal.tenant_id, event_type="investigator.decision",
+            actor_id=principal.sub, actor_type="user", actor_ip=_client_ip(request),
+            resource_type="transaction", resource_id=payload.transaction_id,
+            action="confirm_fraud" if payload.confirmed_fraud else "clear_fraud",
+            details={"confirmed_fraud": payload.confirmed_fraud,
+                     "notes": payload.notes})
+        return {"transaction_id": payload.transaction_id,
+                "confirmed_fraud": payload.confirmed_fraud,
+                "decided_by": principal.sub, "recorded": True}
+
+    @app.get("/api/v1/backoffice/investigator-decisions")
+    def list_investigator_decisions(
+        page: int = 1, limit: int = 20,
+        principal: Principal = Depends(get_principal),
+        db: Database = Depends(get_db),
+    ) -> dict:
+        page, limit, offset = _page_params(page, limit)
+        total = db.query_one(
+            "SELECT COUNT(*) c FROM investigator_decisions WHERE tenant_id = :t",
+            {"t": principal.tenant_id})["c"]
+        rows = db.query(
+            "SELECT transaction_id, confirmed_fraud, decided_by, decided_at,"
+            " notes, exported_to_lakehouse FROM investigator_decisions"
+            " WHERE tenant_id = :t ORDER BY decided_at DESC"
+            " LIMIT :lim OFFSET :off",
+            {"t": principal.tenant_id, "lim": limit, "off": offset})
+        for r in rows:
+            if isinstance(r.get("decided_at"), datetime):
+                r["decided_at"] = r["decided_at"].isoformat()
+        return {"decisions": rows, "total": total, "page": page, "limit": limit,
+                "total_pages": (total + limit - 1) // limit}
 
     return app
 

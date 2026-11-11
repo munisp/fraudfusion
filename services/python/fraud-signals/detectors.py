@@ -76,7 +76,8 @@ def _window(events: list[dict], days: int, now: Optional[datetime] = None):
 # 1. APP / social-engineering scam detection
 # ---------------------------------------------------------------------------
 
-def app_scam(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, list[dict]]:
+def app_scam(payload: dict[str, Any], history: list[dict],
+             now: Optional[datetime] = None) -> tuple[float, str, list[dict]]:
     """Context: payee novelty, amount vs habit, session haste, device age,
     payee mule score (fed by the mule detector via the mesh)."""
     f: list[dict] = []
@@ -112,11 +113,12 @@ def app_scam(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, 
 # 2. Money-mule behaviour
 # ---------------------------------------------------------------------------
 
-def mule(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, list[dict]]:
+def mule(payload: dict[str, Any], history: list[dict],
+         now: Optional[datetime] = None) -> tuple[float, str, list[dict]]:
     """History: the account's recent transfer events (in/out, counterparty)."""
     f: list[dict] = []
     score = 0.05
-    txs = [e["payload"] for e in _window(history, 7)]
+    txs = [e["payload"] for e in _window(history, 7, now)]
     incoming = [t for t in txs if t.get("direction") == "in"]
     outgoing = [t for t in txs if t.get("direction") == "out"]
     in_sum = sum(float(t.get("amount_ngn") or 0) for t in incoming)
@@ -155,11 +157,12 @@ def mule(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, list
 # 3. Agent-banking / mobile-money agent fraud
 # ---------------------------------------------------------------------------
 
-def agent(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, list[dict]]:
+def agent(payload: dict[str, Any], history: list[dict],
+          now: Optional[datetime] = None) -> tuple[float, str, list[dict]]:
     """History: the agent's transaction events (amount, type, location)."""
     f: list[dict] = []
     score = 0.05
-    txs = [e["payload"] for e in _window(history, 1)]
+    txs = [e["payload"] for e in _window(history, 1, now)]
     baseline = float(payload.get("baseline_tx_per_day") or 0)
     if baseline > 0 and len(txs) > AGENT_VELOCITY_SPIKE * baseline:
         score += 0.25
@@ -185,11 +188,12 @@ def agent(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, lis
 # 4. Loan stacking / bust-out
 # ---------------------------------------------------------------------------
 
-def loan_stacking(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, list[dict]]:
+def loan_stacking(payload: dict[str, Any], history: list[dict],
+                  now: Optional[datetime] = None) -> tuple[float, str, list[dict]]:
     """History: the applicant's loan-application events across lenders."""
     f: list[dict] = []
     score = 0.05
-    apps = [e["payload"] for e in _window(history, LOAN_STACKING_WINDOW_DAYS)]
+    apps = [e["payload"] for e in _window(history, LOAN_STACKING_WINDOW_DAYS, now)]
     lenders = {a.get("lender_id") for a in apps if a.get("lender_id")}
     if len(lenders) >= LOAN_STACKING_LENDERS:
         score += 0.40
@@ -211,13 +215,14 @@ def loan_stacking(payload: dict[str, Any], history: list[dict]) -> tuple[float, 
 # 5. Insider-issued genuine documents (registry issuance anomaly)
 # ---------------------------------------------------------------------------
 
-def issuance(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, list[dict]]:
+def issuance(payload: dict[str, Any], history: list[dict],
+             now: Optional[datetime] = None) -> tuple[float, str, list[dict]]:
     """A genuine document can still be fraudulently ISSUED. History: the
     issuing officer's issuance events; payload carries the record under
     review plus peer-officer baselines."""
     f: list[dict] = []
     score = 0.05
-    officer_today = len(_window(history, 1))
+    officer_today = len(_window(history, 1, now))
     peer_mean = payload.get("peer_officer_mean_per_day")
     peer_std = payload.get("peer_officer_std_per_day")
     if peer_mean is not None and peer_std:
@@ -261,7 +266,8 @@ def issuance(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, 
 # 6. USSD / feature-phone channel fraud
 # ---------------------------------------------------------------------------
 
-def channel(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, list[dict]]:
+def channel(payload: dict[str, Any], history: list[dict],
+            now: Optional[datetime] = None) -> tuple[float, str, list[dict]]:
     f: list[dict] = []
     score = 0.05
     sim_hours = payload.get("sim_change_hours")
@@ -282,7 +288,7 @@ def channel(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, l
     # single-transaction step-up — so sum everything moved since the swap.
     # Closes the residual low-value lane of the SIM-swap gap.
     if sim_hours is not None and float(sim_hours) < SIM_STEPUP_WINDOW_HOURS:
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=float(sim_hours))
+        cutoff = (now or datetime.now(timezone.utc)) - timedelta(hours=float(sim_hours))
         post_swap = sum(
             float(e["payload"].get("amount_ngn") or 0) for e in history
             if (_parse_ts(e.get("created_at", "")) or cutoff) >= cutoff)
@@ -309,7 +315,8 @@ def channel(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, l
 # 7. Ghost workers / benefit diversion
 # ---------------------------------------------------------------------------
 
-def ghost_payroll(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, list[dict]]:
+def ghost_payroll(payload: dict[str, Any], history: list[dict],
+                  now: Optional[datetime] = None) -> tuple[float, str, list[dict]]:
     """Payload: the payroll row under review. History: the employer's payroll
     rows (used for shared-account / duplicate-identity detection)."""
     f: list[dict] = []
@@ -344,7 +351,8 @@ def ghost_payroll(payload: dict[str, Any], history: list[dict]) -> tuple[float, 
 # 8. Agricultural subsidy / phantom-farmer fraud
 # ---------------------------------------------------------------------------
 
-def subsidy(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, list[dict]]:
+def subsidy(payload: dict[str, Any], history: list[dict],
+            now: Optional[datetime] = None) -> tuple[float, str, list[dict]]:
     f: list[dict] = []
     score = 0.05
     hectares = float(payload.get("farm_hectares") or 0)
@@ -374,7 +382,8 @@ def subsidy(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, l
 # 9. Behavioral baseline anomaly (lightweight ML, no heavy deps)
 # ---------------------------------------------------------------------------
 
-def behavioral(payload: dict[str, Any], history: list[dict]) -> tuple[float, str, list[dict]]:
+def behavioral(payload: dict[str, Any], history: list[dict],
+               now: Optional[datetime] = None) -> tuple[float, str, list[dict]]:
     """Per-subject behavioral baseline scoring. For each numeric metric the
     subject has history for (amount_ngn, session_seconds, ...), compute the
     population mean/std over the history window and the z-score of the

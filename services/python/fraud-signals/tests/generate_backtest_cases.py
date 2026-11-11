@@ -162,7 +162,8 @@ def main():
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     with open(dest, "w") as fh:
         for c in CASES:
-            fh.write(json.dumps(c) + "\n")
+            # pin the evaluation instant so replays are wall-clock immune
+            fh.write(json.dumps({**c, "as_of": NOW.isoformat()}) + "\n")
     print(f"wrote {len(CASES)} labeled cases -> {dest}")
 
 

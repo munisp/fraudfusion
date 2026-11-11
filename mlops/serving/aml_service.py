@@ -427,6 +427,93 @@ def risk_band(score: float) -> str:
     return "low"
 
 
+
+# ---------------------------------------------------------------------------
+# Feedback-loop persistence (database/20261102_aml_feedback_loop.sql)
+# ---------------------------------------------------------------------------
+# Every scored transaction is queued for insert into aml_scored_transactions
+# so the lakehouse export (mlops/lakehouse/export.py) and continuous
+# retraining (ml/train/continuous.py) run on REAL platform data. Fire-and-
+# forget via an asyncio queue + worker: a slow/down database must never add
+# latency to scoring. Honesty: when DATABASE_URL is unset the worker is off
+# and /health reports persistence "disabled" — never silent.
+
+PERSIST_QUEUE_MAX = 10_000
+
+FEATURE_COLUMNS = [
+    "log_amount", "hour", "dow", "is_month_end", "is_market_day",
+    "amount_vs_sender_avg", "sender_txns_24h", "sender_unique_receivers_72h",
+    "receiver_fanin_72h", "mins_since_last_txn", "device_emulator",
+    "sim_swap_7d", "new_device", "cross_state", "cross_bank", "is_night",
+]
+CATEGORICAL_COLUMNS = ["channel", "sender_bank", "receiver_bank", "sender_state", "device_os"]
+
+_INSERT_SQL = (
+    "INSERT INTO aml_scored_transactions (tenant_id, transaction_id, customer_id,"
+    " amount, currency, country_code, transaction_type,"
+    + ", ".join(FEATURE_COLUMNS) + ", " + ", ".join(CATEGORICAL_COLUMNS) + ","
+    " risk_score, model_mode, model_name, model_version)"
+    " VALUES (%(tenant_id)s, %(transaction_id)s, %(customer_id)s,"
+    " %(amount)s, %(currency)s, %(country_code)s, %(transaction_type)s,"
+    + ", ".join(f"%({c})s" for c in FEATURE_COLUMNS) + ", "
+    + ", ".join(f"%({c})s" for c in CATEGORICAL_COLUMNS) + ","
+    " %(risk_score)s, %(model_mode)s, %(model_name)s, %(model_version)s)"
+    " ON CONFLICT (tenant_id, transaction_id) DO NOTHING"
+)
+
+
+async def _persistence_worker(app: FastAPI) -> None:
+    """Drain the persist queue into Postgres until cancelled at shutdown."""
+    import psycopg
+    dsn = app.state.database_url
+    while True:
+        row = await app.state.persist_queue.get()
+        if row is None:  # shutdown sentinel
+            return
+        try:
+            def _insert(r=row):
+                with psycopg.connect(dsn) as conn:
+                    conn.execute(_INSERT_SQL, r)
+                    conn.commit()
+            await asyncio.to_thread(_insert)
+            app.state.persisted_count += 1
+        except Exception as exc:  # noqa: BLE001
+            app.state.persist_errors += 1
+            if app.state.persist_errors <= 5 or app.state.persist_errors % 100 == 0:
+                logger.warning("persistence insert failed (total=%d): %s",
+                               app.state.persist_errors, exc)
+
+
+def _queue_persist(request: Request, req: "AMLScoreRequest",
+                   features: dict[str, float], risk: float, model_mode: str) -> None:
+    q = getattr(request.app.state, "persist_queue", None)
+    if q is None:
+        return
+    row = {
+        "tenant_id": "default",
+        "transaction_id": req.transaction_id,
+        "customer_id": req.user_id,
+        "amount": req.amount,
+        "currency": req.currency,
+        "country_code": req.country_code,
+        "transaction_type": req.transaction_type,
+        "risk_score": risk,
+        "model_mode": model_mode,
+        "model_name": MODEL_NAME,
+        "model_version": MODEL_VERSION,
+    }
+    for c in FEATURE_COLUMNS:
+        row[c] = features.get(c)
+    for c in CATEGORICAL_COLUMNS:
+        row[c] = req.categoricals.get(c)
+    try:
+        q.put_nowait(row)
+    except asyncio.QueueFull:
+        request.app.state.persist_dropped += 1
+        logger.error("persistence queue full (%d) — scored row DROPPED for txn %s",
+                     PERSIST_QUEUE_MAX, req.transaction_id)
+
+
 # ---------------------------------------------------------------------------
 # App
 # ---------------------------------------------------------------------------
@@ -439,7 +526,25 @@ async def lifespan(app: FastAPI):
     app.state.calibrator.check_consistency(MODEL_VERSION)
     app.state.requests_served = 0
     app.state.total_latency_ms = 0.0
+    # Feedback-loop persistence: on when DATABASE_URL points at Postgres,
+    # honestly "disabled" otherwise (no silent drop of the training signal).
+    app.state.database_url = os.getenv("DATABASE_URL", "").strip()
+    app.state.persisted_count = 0
+    app.state.persist_errors = 0
+    app.state.persist_dropped = 0
+    worker = None
+    if app.state.database_url.startswith(("postgres://", "postgresql://")):
+        app.state.persist_queue = asyncio.Queue(maxsize=PERSIST_QUEUE_MAX)
+        worker = asyncio.create_task(_persistence_worker(app))
+        logger.info("feedback-loop persistence enabled (aml_scored_transactions)")
+    else:
+        app.state.persist_queue = None
+        logger.warning("DATABASE_URL unset — scored transactions are NOT being "
+                       "persisted for retraining (persistence disabled)")
     yield
+    if worker is not None:
+        await app.state.persist_queue.put(None)
+        await asyncio.wait_for(worker, timeout=10)
 
 
 app = FastAPI(title="AML ML Inference Service", version="1.0.0", lifespan=lifespan)
@@ -466,6 +571,12 @@ async def health(request: Request) -> dict[str, Any]:
     }
     if model.load_error:
         payload["model_load_error"] = model.load_error
+    payload["persistence"] = (
+        "enabled" if getattr(request.app.state, "persist_queue", None) is not None
+        else "disabled")
+    payload["persisted_count"] = getattr(request.app.state, "persisted_count", 0)
+    payload["persist_errors"] = getattr(request.app.state, "persist_errors", 0)
+    payload["persist_dropped"] = getattr(request.app.state, "persist_dropped", 0)
     calibrator: ScoreCalibrator = request.app.state.calibrator
     payload["calibration_mode"] = calibrator.calibration_mode
     payload["calibration_posterior_version"] = calibrator.posterior_version
@@ -514,6 +625,8 @@ async def score(req: AMLScoreRequest, request: Request) -> AMLScoreResponse:
         INFER_LATENCY.observe(infer_ms / 1000)
         if model.model_mode == "rule_fallback":
             FALLBACK_COUNT.inc()
+
+    _queue_persist(request, req, features, risk, model.model_mode)
 
     return AMLScoreResponse(
         transaction_id=req.transaction_id,
@@ -609,6 +722,9 @@ async def score_batch(req: AMLBatchScoreRequest, request: Request) -> AMLBatchSc
 
     results = await asyncio.to_thread(lambda: [_score_one(item) for item in req.transactions])
     request.app.state.requests_served += len(results)
+    for item, res in zip(req.transactions, results):
+        _queue_persist(request, item, build_features(item), res.risk_score,
+                       model.model_mode)
     return AMLBatchScoreResponse(results=results, count=len(results))
 
 

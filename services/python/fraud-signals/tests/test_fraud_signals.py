@@ -12,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import detectors  # noqa: E402
 import geo_enrich  # noqa: E402
+import ml_enrich  # noqa: E402
 from main import app  # noqa: E402
 from store import now_iso  # noqa: E402
 
@@ -180,6 +181,64 @@ class TestAgentGeoEnrich:
             r"\('([^']+)',\s*([\d.-]+),\s*([\d.-]+),\s*'[^']+',\s*'[A-Z]{2}'\)", seed_sql)}
         assert len(seed) == 72
         assert geo_enrich.GAZETTEER == seed
+
+
+class TestMlEnrich:
+    """Service-side GNN payee mule-score attachment (R28)."""
+
+    @pytest.fixture()
+    def scores_csv(self, tmp_path, monkeypatch):
+        csv_path = tmp_path / "node_scores.csv"
+        csv_path.write_text(
+            "account_ref,mule_score,node_id,artifact_version\n"
+            "acct-mule-1,0.91,7,gnn_mule/test\n"
+            "acct-clean-1,0.02,8,gnn_mule/test\n")
+        monkeypatch.setenv("GNN_NODE_SCORES_CSV", str(csv_path))
+        ml_enrich.reset_ml_cache_for_tests()
+        yield csv_path
+        ml_enrich.reset_ml_cache_for_tests()
+
+    def test_gnn_score_attached_and_fires_factor(self, fresh_store, scores_csv):
+        client = TestClient(app)
+        r = client.post("/api/v1/signals/app_scam", json={
+            "subject_id": "victim-1",
+            "payload": {"payee_is_new": True, "payee": "acct-mule-1",
+                        "customer_avg_amount": 5000, "amount_ngn": 5000}})
+        assert r.status_code == 200
+        codes = {f["code"] for f in r.json()["factors"]}
+        assert "payee_mule_like" in codes  # 0.91 >= REVIEW_MIN
+
+    def test_clean_payee_no_factor(self, fresh_store, scores_csv):
+        enriched, note = ml_enrich.enrich_mule_score({"payee": "acct-clean-1"})
+        assert enriched["payee_mule_score"] == 0.02
+        assert note is None
+
+    def test_caller_supplied_score_wins(self, scores_csv):
+        payload = {"payee": "acct-mule-1", "payee_mule_score": 0.1}
+        enriched, note = ml_enrich.enrich_mule_score(payload)
+        assert enriched["payee_mule_score"] == 0.1  # not overwritten
+        assert note is None
+
+    def test_unknown_payee_honest_skip(self, scores_csv):
+        payload = {"payee": "acct-not-in-artifact"}
+        enriched, note = ml_enrich.enrich_mule_score(payload)
+        assert enriched is payload and "ml_unresolved" in note
+
+    def test_missing_artifact_honest_skip(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("GNN_NODE_SCORES_CSV", str(tmp_path / "absent.csv"))
+        ml_enrich.reset_ml_cache_for_tests()
+        payload = {"payee": "acct-mule-1"}
+        enriched, note = ml_enrich.enrich_mule_score(payload)
+        assert enriched is payload and "ml_unavailable" in note
+        ml_enrich.reset_ml_cache_for_tests()
+
+    def test_reload_on_mtime_change(self, scores_csv):
+        ml_enrich.enrich_mule_score({"payee": "acct-mule-1"})
+        scores_csv.write_text(
+            "account_ref,mule_score,node_id,artifact_version\n"
+            "acct-mule-1,0.10,7,gnn_mule/test2\n")
+        enriched, _ = ml_enrich.enrich_mule_score({"payee": "acct-mule-1"})
+        assert enriched["payee_mule_score"] == 0.10  # reloaded, not cached
 
 
 class TestLoanStacking:

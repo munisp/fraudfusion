@@ -37,6 +37,28 @@ arrive from investigators.
 0 2 * * * cd /opt/fraudfusion && mlops/cron/retrain.sh >> /var/log/retrain.log 2>&1
 ```
 
+**Kubernetes:** `deploy/kubernetes/mlops-cronjobs.yaml` ships both loops as
+CronJobs — `fraudfusion-retrain` (daily 02:00, `concurrencyPolicy: Forbid`)
+and `fraudfusion-drift-check` (hourly; a sustained drift alert invokes the
+same retrain pipeline with a 24h cooldown) — against the
+`ghcr.io/munisp/fraudfusion/mlops-jobs` image (`deploy/mlops-jobs.Dockerfile`),
+with the lakehouse on a PVC and the experiment config in a ConfigMap the
+router hot-reloads after promotion.
+
+**docker-compose (dev):** the full request path —
+aml-monitor → model-router → aml-ml-service — is wired under the `ml`
+profile in `deploy/docker-compose.platform.yml`:
+
+```
+docker compose -f deploy/docker-compose.platform.yml --profile ml up -d
+```
+
+aml-ml-service persists every scored transaction to
+`aml_scored_transactions` (migration `database/20261102_aml_feedback_loop.sql`);
+investigators close the label loop via the backoffice
+`POST /api/v1/backoffice/investigator-decisions` endpoint, whose trigger
+back-fills `is_fraud` so the next export trains on real outcomes.
+
 Required env: `DATABASE_URL` (production read replica recommended).
 Optional: `LAKEHOUSE_DIR`, `MLFLOW_TRACKING_URI`, `RETRAIN_THRESHOLD`,
 `RETRAIN_EPOCHS`, `CHAMPION_VERSION`, `EXPORT_START`, `EXPORT_END`,

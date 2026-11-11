@@ -1,0 +1,150 @@
+# MLOps CronJobs — the continuous-training feedback loop as scheduled jobs.
+#
+#   fraudfusion-retrain       daily 02:00  mlops/cron/retrain.sh
+#   fraudfusion-drift-check   hourly       mlops/cron/drift_check.sh
+#
+# retrain.sh:  export aml_scored_transactions + investigator_decisions from
+# Postgres -> lakehouse parquet -> champion/challenger training -> registry
+# update -> router reload. drift_check.sh alerts on sustained distribution
+# drift and triggers the same retrain pipeline (24h cooldown).
+#
+# Image: deploy/mlops-jobs.Dockerfile
+#   docker build -f deploy/mlops-jobs.Dockerfile \
+#     -t ghcr.io/munisp/fraudfusion/mlops-jobs:latest .
+#
+# Prerequisites:
+#   - secret fraudfusion-mlops-db with key `database-url`
+#     (role with SELECT on aml_scored_transactions / investigator_decisions,
+#      see database/20261102_aml_feedback_loop.sql)
+#   - PVC fraudfusion-lakehouse (lakehouse parquet + drift status)
+#   - ConfigMap fraudfusion-experiment-config (champion_challenger.yaml —
+#     the router hot-reloads it after promotion)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: fraudfusion-lakehouse
+  namespace: fraudfusion-services
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 20Gi
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: fraudfusion-retrain
+  namespace: fraudfusion-services
+  labels:
+    app.kubernetes.io/name: fraudfusion-retrain
+    app.kubernetes.io/part-of: fraudfusion
+spec:
+  schedule: "0 2 * * *"
+  concurrencyPolicy: Forbid          # never overlap two training runs
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1                # a failed run is retried by the next schedule
+      activeDeadlineSeconds: 7200    # 2h hard cap
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: fraudfusion-retrain
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: retrain
+              image: ghcr.io/munisp/fraudfusion/mlops-jobs:latest
+              command: ["bash", "mlops/cron/retrain.sh"]
+              env:
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef: {name: fraudfusion-mlops-db, key: database-url}
+                - name: LAKEHOUSE_DIR
+                  value: /data/lakehouse
+                - name: MLFLOW_TRACKING_URI
+                  value: http://mlflow.fraudfusion-services.svc.cluster.local:5000
+                - name: EXPERIMENT_CONFIG
+                  value: /config/champion_challenger.yaml
+                - name: ROUTER_RELOAD_URL
+                  value: http://model-router.fraudfusion-services.svc.cluster.local:8200/v1/route/reload
+                - name: RETRAIN_THRESHOLD
+                  value: "2000"
+                - name: RETRAIN_EPOCHS
+                  value: "8"
+              volumeMounts:
+                - name: lakehouse
+                  mountPath: /data/lakehouse
+                - name: experiment-config
+                  mountPath: /config
+                  readOnly: true
+              resources:
+                requests: {cpu: "1", memory: 2Gi}
+                limits: {cpu: "4", memory: 8Gi}
+          volumes:
+            - name: lakehouse
+              persistentVolumeClaim: {claimName: fraudfusion-lakehouse}
+            - name: experiment-config
+              configMap:
+                name: fraudfusion-experiment-config
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: fraudfusion-drift-check
+  namespace: fraudfusion-services
+  labels:
+    app.kubernetes.io/name: fraudfusion-drift-check
+    app.kubernetes.io/part-of: fraudfusion
+spec:
+  schedule: "0 * * * *"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 1
+      activeDeadlineSeconds: 1800    # 30m hard cap
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: fraudfusion-drift-check
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: drift-check
+              image: ghcr.io/munisp/fraudfusion/mlops-jobs:latest
+              command: ["bash", "mlops/cron/drift_check.sh"]
+              env:
+                - name: DATABASE_URL
+                  valueFrom:
+                    secretKeyRef: {name: fraudfusion-mlops-db, key: database-url}
+                - name: LAKEHOUSE_DIR
+                  value: /data/lakehouse
+                - name: DRIFT_STATUS_FILE
+                  value: /data/lakehouse/drift_status.json
+                - name: DRIFT_TEXTFILE_DIR
+                  value: /data/lakehouse/monitor
+                # drift-triggered retrain invokes retrain.sh in the same pod
+                - name: MLFLOW_TRACKING_URI
+                  value: http://mlflow.fraudfusion-services.svc.cluster.local:5000
+                - name: EXPERIMENT_CONFIG
+                  value: /config/champion_challenger.yaml
+                - name: ROUTER_RELOAD_URL
+                  value: http://model-router.fraudfusion-services.svc.cluster.local:8200/v1/route/reload
+              volumeMounts:
+                - name: lakehouse
+                  mountPath: /data/lakehouse
+                - name: experiment-config
+                  mountPath: /config
+                  readOnly: true
+              resources:
+                requests: {cpu: "500m", memory: 1Gi}
+                limits: {cpu: "2", memory: 4Gi}
+          volumes:
+            - name: lakehouse
+              persistentVolumeClaim: {claimName: fraudfusion-lakehouse}
+            - name: experiment-config
+              configMap:
+                name: fraudfusion-experiment-config

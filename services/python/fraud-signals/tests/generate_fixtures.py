@@ -98,7 +98,8 @@ def main():
            "Scores computed by the Python reference implementation; every "
            "language port must match score (3dp) and verdict.", "cases": []}
     for name, payload, history in CASES:
-        score, verdict, factors = detectors.DETECTORS[name](payload, history)
+        score, verdict, factors = detectors.DETECTORS[name](
+            payload, history, now=NOW)
         out["cases"].append({
             "detector": name, "payload": payload, "history": history,
             "expected": {"score": score, "verdict": verdict,

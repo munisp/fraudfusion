@@ -90,11 +90,16 @@ knowable by measurement. Two tools close that loop:
   distribution and tune thresholds from observed data.
   Migration: `database/20261031_fraud_signals_shadow.sql`.
 - **Backtest harness** — `backtest.py` replays labeled JSONL cases
-  (`{detector, label: fraud|legit, payload, history}`) and reports
+  (`{detector, label: fraud|legit, payload, history, as_of?}`) and reports
   precision/recall/FPR at both bands, per detector and overall, with raw
-  counts always shown. `fixtures/backtest_cases.jsonl` (32 synthetic labeled
-  cases) gives the baseline: block-band recall 87.5%, review-band recall
-  100%, 0% FPR — on synthetic data only; replace with real labeled cases.
+  counts always shown. **Time anchoring:** windowed detectors evaluate
+  history relative to "now" — recorded cases must carry `as_of` (ISO-8601)
+  or be passed via `backtest(cases, as_of=...)` / `--as-of`, otherwise they
+  score against the wall clock and drift (the report counts and warns on
+  unanchored cases). `fixtures/backtest_cases.jsonl` (32 synthetic labeled
+  cases, pinned to `as_of=2026-10-30T12:00:00Z`) gives the baseline:
+  block-band recall 87.5%, review-band recall 100%, 0% FPR — on synthetic
+  data only; replace with real labeled cases.
 
 ## Evasion surface (red-team register)
 

@@ -1066,18 +1066,26 @@ def fit_all(version: str = "v1", seed: int = 42, quick: bool = False,
 
     def _fit_checked(name, fn, *args, **kw):
         """Fit with honest convergence enforcement: if max R-hat >= 1.2,
-        double the warmup and refit (up to 2 retries). Diagnostics are
+        double the warmup and refit; if min ESS < 50 (the test-suite gate),
+        double the draws and refit (up to 3 attempts total). Diagnostics are
         reported regardless — never hidden."""
         burn = kw["burn"]
-        fit = fn(*args, **{**kw, "burn": burn})
+        n_samples = kw["n_samples"]
+        fit = fn(*args, **{**kw, "burn": burn, "n_samples": n_samples})
         for _ in range(2):
             rhat = float(np.nanmax(fit["summ"]["rhat"]))
-            if rhat < 1.2:
+            ess = float(np.min(fit["summ"]["ess"]))
+            if rhat >= 1.2:
+                burn *= 2
+                print(f"[cultural] {name} max R-hat {rhat:.2f} — "
+                      f"refit with burn={burn}")
+            elif ess < 50:
+                n_samples *= 2
+                print(f"[cultural] {name} min ESS {ess:.1f} < 50 — "
+                      f"refit with n_samples={n_samples}")
+            else:
                 break
-            burn *= 2
-            print(f"[cultural] {name} max R-hat {rhat:.2f} — "
-                  f"refit with burn={burn}")
-            fit = fn(*args, **{**kw, "burn": burn})
+            fit = fn(*args, **{**kw, "burn": burn, "n_samples": n_samples})
         return fit
 
     # ajo logistic needs burn >= ~600 to mix (see fit_ajo_model docstring)
