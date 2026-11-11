@@ -31,7 +31,7 @@ type fixture struct {
 func loadFixture(t *testing.T) (fixture, time.Time) {
 	t.Helper()
 	_, file, _, _ := runtime.Caller(0)
-	path := filepath.Join(filepath.Dir(file), "..", "..", "..", "python",
+	path := filepath.Join(filepath.Dir(file), "..", "..", "python",
 		"fraud-signals", "fixtures", "detector_cases.json")
 	raw, err := os.ReadFile(path)
 	if err != nil {

@@ -412,7 +412,7 @@ class TestApi:
     def test_health(self, fresh_store):
         client = TestClient(app)
         body = client.get("/health").json()
-        assert body["store"] == "ok" and len(body["detectors"]) == 9
+        assert body["store"] == "ok" and len(body["detectors"]) == 21
 
     def test_mule_self_enriches_sender_risk(self, fresh_store):
         """Service-side enrichment: senders with stored high-score evals get

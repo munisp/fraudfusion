@@ -947,6 +947,1590 @@
           "history_unavailable"
         ]
       }
+    },
+    {
+      "detector": "bec",
+      "payload": {
+        "payee_account_changed_recently": true,
+        "account_change_to_payment_hours": 20,
+        "sender_domain_distance": 1,
+        "urgency_language": true,
+        "amount_ngn": 4500000,
+        "invoice_avg_amount": 1500000,
+        "invoice_ref_breaks_series": true
+      },
+      "history": [
+        {
+          "payload": {
+            "invoice_ref": "INV-1201"
+          },
+          "created_at": "2026-09-30T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "invoice_ref": "INV-1202"
+          },
+          "created_at": "2026-10-10T12:00:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 1.0,
+        "verdict": "block",
+        "factor_codes": [
+          "beneficiary_account_changed",
+          "change_then_pay_window",
+          "lookalike_domain",
+          "urgency_pressure",
+          "invoice_amount_outlier",
+          "invoice_ref_breaks_series"
+        ]
+      }
+    },
+    {
+      "detector": "bec",
+      "payload": {
+        "amount_ngn": 1400000,
+        "invoice_avg_amount": 1500000,
+        "invoice_ref": "INV-1203"
+      },
+      "history": [
+        {
+          "payload": {
+            "invoice_ref": "INV-1201"
+          },
+          "created_at": "2026-09-30T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "invoice_ref": "INV-1202"
+          },
+          "created_at": "2026-10-10T12:00:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.05,
+        "verdict": "clear",
+        "factor_codes": []
+      }
+    },
+    {
+      "detector": "bust_out",
+      "payload": {
+        "utilization_pct": 97,
+        "tenure_months": 18,
+        "utilization_slope_3m": 25,
+        "new_credit_inquiries_90d": 5,
+        "min_payment_only_streak": 4
+      },
+      "history": [
+        {
+          "payload": {
+            "utilization_pct": 150,
+            "paid_in_full": false
+          },
+          "created_at": "2025-11-04T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 140,
+            "paid_in_full": false
+          },
+          "created_at": "2025-12-04T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 130,
+            "paid_in_full": false
+          },
+          "created_at": "2026-01-03T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 120,
+            "paid_in_full": true
+          },
+          "created_at": "2026-02-02T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 110,
+            "paid_in_full": true
+          },
+          "created_at": "2026-03-04T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 100,
+            "paid_in_full": true
+          },
+          "created_at": "2026-04-03T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 90,
+            "paid_in_full": true
+          },
+          "created_at": "2026-05-03T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 80,
+            "paid_in_full": true
+          },
+          "created_at": "2026-06-02T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 70,
+            "paid_in_full": true
+          },
+          "created_at": "2026-07-02T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 60,
+            "paid_in_full": true
+          },
+          "created_at": "2026-08-01T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 50,
+            "paid_in_full": true
+          },
+          "created_at": "2026-08-31T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 40,
+            "paid_in_full": true
+          },
+          "created_at": "2026-09-30T12:00:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.95,
+        "verdict": "block",
+        "factor_codes": [
+          "maxed_early_tenure",
+          "utilization_ramp",
+          "credit_inquiry_burst",
+          "minimum_payment_only"
+        ]
+      }
+    },
+    {
+      "detector": "bust_out",
+      "payload": {
+        "utilization_pct": 40,
+        "tenure_months": 18
+      },
+      "history": [
+        {
+          "payload": {
+            "utilization_pct": 40,
+            "paid_in_full": true
+          },
+          "created_at": "2025-11-04T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 40,
+            "paid_in_full": true
+          },
+          "created_at": "2025-12-04T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 40,
+            "paid_in_full": true
+          },
+          "created_at": "2026-01-03T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 40,
+            "paid_in_full": true
+          },
+          "created_at": "2026-02-02T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 40,
+            "paid_in_full": true
+          },
+          "created_at": "2026-03-04T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 40,
+            "paid_in_full": true
+          },
+          "created_at": "2026-04-03T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 40,
+            "paid_in_full": true
+          },
+          "created_at": "2026-05-03T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 40,
+            "paid_in_full": true
+          },
+          "created_at": "2026-06-02T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 40,
+            "paid_in_full": true
+          },
+          "created_at": "2026-07-02T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 40,
+            "paid_in_full": true
+          },
+          "created_at": "2026-08-01T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 40,
+            "paid_in_full": true
+          },
+          "created_at": "2026-08-31T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "utilization_pct": 40,
+            "paid_in_full": true
+          },
+          "created_at": "2026-09-30T12:00:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.05,
+        "verdict": "clear",
+        "factor_codes": []
+      }
+    },
+    {
+      "detector": "synthetic_identity",
+      "payload": {
+        "credit_file_age_days": 200,
+        "id_issue_days": 300,
+        "piggyback_accounts": 3,
+        "credit_velocity_first_year": 7,
+        "no_digital_footprint": true
+      },
+      "history": [],
+      "expected": {
+        "score": 0.95,
+        "verdict": "block",
+        "factor_codes": [
+          "all_attributes_fresh",
+          "piggybacking",
+          "first_year_credit_velocity",
+          "no_digital_footprint"
+        ]
+      }
+    },
+    {
+      "detector": "synthetic_identity",
+      "payload": {
+        "credit_file_age_days": 2500,
+        "id_issue_days": 3000,
+        "phone_tenure_days": 900
+      },
+      "history": [],
+      "expected": {
+        "score": 0.05,
+        "verdict": "clear",
+        "factor_codes": []
+      }
+    },
+    {
+      "detector": "procurement",
+      "payload": {
+        "vendor_bank_matches_employee": true,
+        "contract_value_ngn": 8000000,
+        "vendor_age_days": 45
+      },
+      "history": [],
+      "expected": {
+        "score": 0.95,
+        "verdict": "block",
+        "factor_codes": [
+          "ghost_vendor",
+          "young_vendor_big_contract",
+          "history_unavailable"
+        ]
+      }
+    },
+    {
+      "detector": "procurement",
+      "payload": {
+        "contract_value_ngn": 8000000,
+        "vendor_age_days": 900,
+        "approval_threshold_ngn": 10000000
+      },
+      "history": [
+        {
+          "payload": {
+            "amount_ngn": 4000000,
+            "vendor_id": "v1"
+          },
+          "created_at": "2026-10-20T12:00:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.05,
+        "verdict": "clear",
+        "factor_codes": []
+      }
+    },
+    {
+      "detector": "promo_abuse",
+      "payload": {
+        "promo_id": "WELCOME500",
+        "account_id": "a9",
+        "device_hash": "d1",
+        "instrument_hash": "i1",
+        "account_age_hours": 5,
+        "no_organic_activity": true
+      },
+      "history": [
+        {
+          "payload": {
+            "promo_id": "WELCOME500",
+            "account_id": "a1",
+            "device_hash": "d1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "promo_id": "WELCOME500",
+            "account_id": "a2",
+            "device_hash": "d1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "promo_id": "WELCOME500",
+            "account_id": "a3",
+            "instrument_hash": "i1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "promo_id": "WELCOME500",
+            "account_id": "a4",
+            "instrument_hash": "i1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 1.0,
+        "verdict": "block",
+        "factor_codes": [
+          "device_farm",
+          "instrument_farm",
+          "brand_new_account",
+          "no_organic_activity"
+        ]
+      }
+    },
+    {
+      "detector": "promo_abuse",
+      "payload": {
+        "promo_id": "WELCOME500",
+        "account_id": "a9",
+        "device_hash": "d9",
+        "account_age_hours": 720
+      },
+      "history": [
+        {
+          "payload": {
+            "promo_id": "WELCOME500",
+            "account_id": "a1",
+            "device_hash": "d1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.05,
+        "verdict": "clear",
+        "factor_codes": []
+      }
+    },
+    {
+      "detector": "tbml",
+      "payload": {
+        "invoice_vs_benchmark_pct": 60,
+        "payment_goods_route_mismatch": true,
+        "counterparty_age_days": 90,
+        "rapid_resale_days": 14
+      },
+      "history": [
+        {
+          "payload": {
+            "invoice_ref": "T-1"
+          },
+          "created_at": "2026-08-31T12:00:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 1.0,
+        "verdict": "block",
+        "factor_codes": [
+          "invoice_price_deviation",
+          "third_country_payment",
+          "young_counterparty",
+          "rapid_resale"
+        ]
+      }
+    },
+    {
+      "detector": "tbml",
+      "payload": {
+        "invoice_vs_benchmark_pct": 4,
+        "counterparty_age_days": 1500
+      },
+      "history": [
+        {
+          "payload": {
+            "invoice_ref": "T-1"
+          },
+          "created_at": "2026-08-31T12:00:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.05,
+        "verdict": "clear",
+        "factor_codes": []
+      }
+    },
+    {
+      "detector": "insurance_claim",
+      "payload": {
+        "claimant_id": "c9",
+        "provider_id": "clinic-7",
+        "location": "ikeja-roundabout",
+        "incident_date": "2026-10-29",
+        "policy_age_days": 12,
+        "claim_vs_coverage_pct": 96
+      },
+      "history": [
+        {
+          "payload": {
+            "claimant_id": "c9"
+          },
+          "created_at": "2026-10-10T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "claimant_id": "c9"
+          },
+          "created_at": "2026-07-22T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "claimant_id": "c9"
+          },
+          "created_at": "2026-04-13T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "claimant_id": "c1",
+            "provider_id": "clinic-7"
+          },
+          "created_at": "2026-10-15T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "claimant_id": "c2",
+            "provider_id": "clinic-7"
+          },
+          "created_at": "2026-10-15T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "claimant_id": "c3",
+            "provider_id": "clinic-7"
+          },
+          "created_at": "2026-10-15T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "claimant_id": "c4",
+            "provider_id": "clinic-7"
+          },
+          "created_at": "2026-10-15T12:00:00+00:00"
+        },
+        {
+          "payload": {
+            "claimant_id": "c5",
+            "provider_id": "clinic-7"
+          },
+          "created_at": "2026-10-15T12:00:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 1.0,
+        "verdict": "block",
+        "factor_codes": [
+          "repeat_claimant",
+          "young_policy_claim",
+          "max_coverage_claim",
+          "provider_collusion_fanout"
+        ]
+      }
+    },
+    {
+      "detector": "insurance_claim",
+      "payload": {
+        "claimant_id": "c9",
+        "provider_id": "clinic-1",
+        "policy_age_days": 400,
+        "claim_vs_coverage_pct": 30
+      },
+      "history": [
+        {
+          "payload": {
+            "claimant_id": "c1",
+            "provider_id": "clinic-2"
+          },
+          "created_at": "2026-07-22T12:00:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.05,
+        "verdict": "clear",
+        "factor_codes": []
+      }
+    },
+    {
+      "detector": "telco",
+      "payload": {
+        "concurrent_calls": 12
+      },
+      "history": [
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei0"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei1"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei2"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "intl_premium",
+            "duration_s": 300,
+            "imei": "imei3"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.85,
+        "verdict": "block",
+        "factor_codes": [
+          "irsf_premium_burst",
+          "concurrent_call_farm",
+          "imei_churn"
+        ]
+      }
+    },
+    {
+      "detector": "telco",
+      "payload": {
+        "concurrent_calls": 1
+      },
+      "history": [
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "local",
+            "duration_s": 240,
+            "imei": "imei-fixed"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "local",
+            "duration_s": 240,
+            "imei": "imei-fixed"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "local",
+            "duration_s": 240,
+            "imei": "imei-fixed"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "local",
+            "duration_s": 240,
+            "imei": "imei-fixed"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "local",
+            "duration_s": 240,
+            "imei": "imei-fixed"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "type": "call",
+            "destination_tier": "local",
+            "duration_s": 240,
+            "imei": "imei-fixed"
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.05,
+        "verdict": "clear",
+        "factor_codes": []
+      }
+    },
+    {
+      "detector": "tax_vat",
+      "payload": {
+        "entity_age_days": 90,
+        "period_turnover_ngn": 80000000,
+        "input_output_mismatch_pct": 55,
+        "directors_shared_with_defunct": 3,
+        "refund_claim_velocity": 4
+      },
+      "history": [
+        {
+          "payload": {
+            "filing": "vat",
+            "period": "2026-09"
+          },
+          "created_at": "2026-09-30T12:00:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 1.0,
+        "verdict": "block",
+        "factor_codes": [
+          "new_entity_high_turnover",
+          "input_output_gap",
+          "phoenix_directors",
+          "refund_velocity"
+        ]
+      }
+    },
+    {
+      "detector": "tax_vat",
+      "payload": {
+        "entity_age_days": 2000,
+        "period_turnover_ngn": 12000000,
+        "input_output_mismatch_pct": 5
+      },
+      "history": [
+        {
+          "payload": {
+            "filing": "vat",
+            "period": "2026-09"
+          },
+          "created_at": "2026-09-30T12:00:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.05,
+        "verdict": "clear",
+        "factor_codes": []
+      }
+    },
+    {
+      "detector": "romance_scam",
+      "payload": {
+        "counterparty": "lover-x",
+        "relationship_age_days": 60,
+        "crypto_offramp_destination": true,
+        "counterparty_never_met": true
+      },
+      "history": [
+        {
+          "payload": {
+            "direction": "out",
+            "amount_ngn": 100000,
+            "counterparty": "lover-x"
+          },
+          "created_at": "2026-10-29T16:48:00+00:00"
+        },
+        {
+          "payload": {
+            "direction": "out",
+            "amount_ngn": 200000,
+            "counterparty": "lover-x"
+          },
+          "created_at": "2026-10-29T21:36:00+00:00"
+        },
+        {
+          "payload": {
+            "direction": "out",
+            "amount_ngn": 350000,
+            "counterparty": "lover-x"
+          },
+          "created_at": "2026-10-30T02:24:00+00:00"
+        },
+        {
+          "payload": {
+            "direction": "out",
+            "amount_ngn": 500000,
+            "counterparty": "lover-x"
+          },
+          "created_at": "2026-10-30T07:12:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 1.0,
+        "verdict": "block",
+        "factor_codes": [
+          "escalating_remittances",
+          "young_relationship_large_sum",
+          "never_met_counterparty",
+          "crypto_offramp"
+        ]
+      }
+    },
+    {
+      "detector": "romance_scam",
+      "payload": {
+        "counterparty": "employer-ng"
+      },
+      "history": [
+        {
+          "payload": {
+            "direction": "out",
+            "amount_ngn": 45000,
+            "counterparty": "employer-ng"
+          },
+          "created_at": "2026-10-29T14:24:00+00:00"
+        },
+        {
+          "payload": {
+            "direction": "out",
+            "amount_ngn": 30000,
+            "counterparty": "employer-ng"
+          },
+          "created_at": "2026-10-30T00:00:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.05,
+        "verdict": "clear",
+        "factor_codes": []
+      }
+    },
+    {
+      "detector": "ad_fraud",
+      "payload": {
+        "device_hash": "dev-bot-1",
+        "emulator_signature": true,
+        "ip_datacenter": true
+      },
+      "history": [
+        {
+          "payload": {
+            "device_hash": "dev-bot-0",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-bot-1",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-bot-2",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-bot-0",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-bot-1",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-bot-2",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-bot-0",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-bot-1",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-bot-2",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-bot-0",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-bot-1",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-bot-2",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-bot-0",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-bot-1",
+            "click_to_install_s": 1.5
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.9,
+        "verdict": "block",
+        "factor_codes": [
+          "ctit_too_fast",
+          "emulator",
+          "datacenter_ip"
+        ]
+      }
+    },
+    {
+      "detector": "ad_fraud",
+      "payload": {
+        "device_hash": "dev-human-1"
+      },
+      "history": [
+        {
+          "payload": {
+            "device_hash": "dev-h-0",
+            "click_to_install_s": 95.0
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-h-1",
+            "click_to_install_s": 95.0
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-h-2",
+            "click_to_install_s": 95.0
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-h-3",
+            "click_to_install_s": 95.0
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-h-4",
+            "click_to_install_s": 95.0
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-h-5",
+            "click_to_install_s": 95.0
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-h-6",
+            "click_to_install_s": 95.0
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-h-7",
+            "click_to_install_s": 95.0
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-h-8",
+            "click_to_install_s": 95.0
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-h-9",
+            "click_to_install_s": 95.0
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-h-10",
+            "click_to_install_s": 95.0
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        },
+        {
+          "payload": {
+            "device_hash": "dev-h-11",
+            "click_to_install_s": 95.0
+          },
+          "created_at": "2026-10-30T09:36:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.05,
+        "verdict": "clear",
+        "factor_codes": []
+      }
+    },
+    {
+      "detector": "card_atm",
+      "payload": {
+        "speed_kmh_since_last": 2400,
+        "pin_change_then_withdrawal_hours": 0.5
+      },
+      "history": [
+        {
+          "payload": {
+            "amount_ngn": 200000,
+            "atm_id": "atm-lekki-4"
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.75,
+        "verdict": "block",
+        "factor_codes": [
+          "impossible_travel",
+          "pin_change_cashout"
+        ]
+      }
+    },
+    {
+      "detector": "card_atm",
+      "payload": {
+        "speed_kmh_since_last": 30
+      },
+      "history": [
+        {
+          "payload": {
+            "amount_ngn": 40000,
+            "atm_id": "atm-lekki-4"
+          },
+          "created_at": "2026-10-30T10:48:00+00:00"
+        }
+      ],
+      "expected": {
+        "score": 0.05,
+        "verdict": "clear",
+        "factor_codes": []
+      }
     }
   ]
 }

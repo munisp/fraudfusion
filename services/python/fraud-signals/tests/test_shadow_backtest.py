@@ -77,9 +77,10 @@ class TestBacktestHarness:
         with open(FIXTURE) as fh:
             cases = [json.loads(line) for line in fh if line.strip()]
         report = backtest.backtest(cases)
-        assert report["overall"]["cases"] == 32
+        assert report["overall"]["cases"] == 58
         assert report["skipped_cases"] == 0
         # every detector has both fraud and legit coverage
+        assert len(report["detectors"]) == 21
         for name, d in report["detectors"].items():
             assert d["fraud"] >= 1 and d["legit"] >= 1, name
         # review band catches all labeled fraud on this fixture

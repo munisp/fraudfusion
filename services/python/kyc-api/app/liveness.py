@@ -24,6 +24,7 @@ import secrets
 import time
 import uuid
 from datetime import datetime, timezone
+from typing import Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 
@@ -107,6 +108,8 @@ def create_liveness_router() -> APIRouter:
         expires_at: int = Form(...),
         signature: str = Form(...),
         frames: list[UploadFile] = File(...),
+        attestation: Optional[str] = Form(None),       # JSON: platform verdict
+        frame_timestamps_ms: Optional[str] = Form(None),  # comma-joined
         principal: Principal = Depends(require_scope("kyc_verify")),
         db: Database = Depends(get_db),
     ) -> dict:
@@ -160,6 +163,60 @@ def create_liveness_router() -> APIRouter:
             }
         result = docverification.liveness.analyze_frame_sequence(
             payload, challenge_phases=phase_list)
+
+        # Injection-attack screen (Round 29): virtual-camera/encoder
+        # signatures, dimension consistency, timing regularity, challenge
+        # pace, and caller-fed device attestation. A challenge can be
+        # PASSED by an injected pre-recorded feed — this lane checks feed
+        # provenance, not face content. Hard evidence forces "spoof"; soft
+        # evidence downgrades "live" to "inconclusive"; absent inputs are
+        # reported unavailable, never assumed clean.
+        attestation_dict = None
+        if attestation:
+            try:
+                attestation_dict = json.loads(attestation)
+            except (ValueError, TypeError):
+                attestation_dict = {"verdict": "unparseable",
+                                    "source": "client"}
+        ts_list = None
+        if frame_timestamps_ms:
+            try:
+                ts_list = [float(t) for t in frame_timestamps_ms.split(",")
+                           if t.strip()]
+            except ValueError:
+                ts_list = None
+        challenge_elapsed = (int(time.time()) - (int(expires_at)
+                                                 - CHALLENGE_TTL_SECONDS)) * 1000
+        try:
+            injection_result = docverification.injection.analyze_injection(
+                payload,
+                attestation=attestation_dict,
+                frame_timestamps_ms=ts_list,
+                challenge_elapsed_ms=challenge_elapsed)
+        except Exception as exc:  # defense in depth: never break verification
+            logger.error("injection analysis failed: %s", exc)
+            injection_result = None
+        if injection_result:
+            for s in injection_result.get("signals", []):
+                entry = {"signal": f"injection_{s['signal']}",
+                         "status": s["status"]}
+                for k in ("detail", "fired", "reason"):
+                    if k in s:
+                        entry[k] = s[k]
+                result.setdefault("signals", []).append(entry)
+            if injection_result.get("hard"):
+                result["verdict"] = "spoof"
+                result.setdefault("reasons", []).extend(
+                    injection_result["hard_reasons"])
+            elif injection_result.get("verdict") == "suspect":
+                if result["verdict"] == "live":
+                    result["verdict"] = "inconclusive"
+                result.setdefault("reasons", []).extend(
+                    injection_result["soft_reasons"])
+            result["injection"] = {
+                "verdict": injection_result["verdict"],
+                "hard": injection_result.get("hard", False),
+            }
 
         # Optional VLM deepfake advisory on the middle frame — never blocks,
         # never auto-passes; "high" synthetic likelihood forces review.

@@ -4,7 +4,10 @@ Developing-market fraud detectors, exposed as a mesh service and implemented
 in **four languages** (Python reference, TypeScript SDK, Go, Rust) pinned to
 one parity contract.
 
-## The nine detectors
+## The detectors
+
+The Round-1 nine plus the Round-29 twelve (21 total). All twenty-one ship in
+all four language ports and are pinned by the same parity fixture.
 
 | Detector | Endpoint | Pattern |
 |---|---|---|
@@ -17,6 +20,18 @@ one parity contract.
 | `ghost_payroll` | `POST /api/v1/signals/ghost_payroll` | Ghost workers (shared salary accounts, duplicate identities, salary-only accounts, deceased-registry hits) |
 | `subsidy` | `POST /api/v1/signals/subsidy` | Phantom-farmer subsidy fraud (implausible ₦/ha, farm outside LGA, duplicate claimants, no field activity) |
 | `behavioral` | `POST /api/v1/signals/behavioral` | Population-z behavioral outlier scoring (numeric payload metrics vs subject baseline; z ≥ 3 review, z ≥ 4.5 block; min 10-point baseline) |
+| `bec` | `POST /api/v1/signals/bec` | Business email compromise / invoice redirection (beneficiary account change, change-then-pay window <72h, lookalike sender domain, Reply-To mismatch, urgency pressure, invoice amount/ref anomalies) |
+| `bust_out` | `POST /api/v1/signals/bust_out` | First-party credit bust-out, longitudinal variant (maxed line at early tenure, utilization ramp ≥20pts/3m, inquiry burst, broken on-time streak, minimum-payment streak, exposure vs income, cash-advance spike) |
+| `synthetic_identity` | `POST /api/v1/signals/synthetic_identity` | Fabricated (not stolen) identity — time arithmetic: all attributes fresh, piggybacking on unrelated accounts, first-year credit velocity, address hopping, young phone, no digital footprint, identity-embedder anomaly, impossible document dates |
+| `procurement` | `POST /api/v1/signals/procurement` | Procurement fraud (ghost vendor banked as employee, young vendor big contract, single bid, bid rotation, price inflation, split purchases trimmed under the approval threshold, officer-vendor capture) |
+| `promo_abuse` | `POST /api/v1/signals/promo_abuse` | Promo / referral / bonus abuse (device and instrument farms, brand-new accounts, 24h redeem velocity, referral cycles, no organic activity) |
+| `tbml` | `POST /api/v1/signals/tbml` | Trade-based money laundering (invoice vs benchmark deviation ≥25%, goods/value mismatch, third-country payment routing, circular trade, high-risk corridor, young counterparty, rapid resale) |
+| `insurance_claim` | `POST /api/v1/signals/insurance_claim` | Insurance claims fraud (repeat claimant, young-policy claim, max-coverage claim, provider collusion fan-out ≥5, staged-accident clusters, late documentation, upcoding) |
+| `telco` | `POST /api/v1/signals/telco` | Telco fraud (SIM-registration mismatch, no-history premium usage, IRSF premium burst ≥50/24h, concurrent-call SIM box, IMEI churn, Wangiri one-ring pattern) |
+| `tax_vat` | `POST /api/v1/signals/tax_vat` | VAT missing-trader / carousel fraud (new entity + high turnover, zero-rated dominance, input/output gap ≥40%, non-filer in the chain, phoenix directors, refund velocity) |
+| `romance_scam` | `POST /api/v1/signals/romance_scam` | Romance / pig-butchering payment patterns — transaction-behavioural signals ONLY (escalating remittances, young relationship large sum, never-met counterparty, crypto off-ramp, credit-funded transfers, mule-like counterparty). Ethics contract: no protected attributes are read or inferred. |
+| `ad_fraud` | `POST /api/v1/signals/ad_fraud` | Ad fraud (median click-to-install <5s bots, device click flood, SDK spoofing, emulator signature, datacenter IP, empty conversions) |
+| `card_atm` | `POST /api/v1/signals/card_atm` | Card-present / ATM / cheque-kiting fraud (impossible travel ≥900 km/h caller-computed, card testing, skimming-cluster ATM, PIN-change cash-out, magstripe fallback, kiting window) |
 
 ## Contract
 
@@ -156,3 +171,42 @@ all four language ports + parity fixture together):
    distributions); max z ≥ 3 → review factor (0.20), z ≥ 4.5 → block factor
    (0.35). It is honest about its limits: below the baseline it emits
    `history_unavailable` rather than fabricating a score.
+
+### Gap closures (Round 29)
+
+The twelve fraud types identified as uncovered in the coverage map were
+closed as first-class detectors (all four language ports, pinned by the
+47-case parity fixture — attack cases block at 0.75–1.0, legit cases clear
+at 0.05):
+
+1. **BEC / invoice redirection** (`bec`), 2. **first-party bust-out**
+   (`bust_out`, longitudinal — complements loan_stacking's simultaneous
+   variant), 3. **synthetic identity** (`synthetic_identity` — time
+   arithmetic, not theft), 4. **procurement fraud** (`procurement` — split
+   purchases computed in-detector over the 30d window), 5. **promo/referral
+   abuse** (`promo_abuse`), 6. **TBML** (`tbml` — the payment looks clean
+   while the invoice lies), 7. **insurance claims** (`insurance_claim` —
+   provider collusion fan-out, staged-accident clusters), 8. **telco fraud**
+   (`telco` — IRSF/SIM-box, Wangiri, subscription fraud), 9. **VAT carousel**
+   (`tax_vat`), 10. **romance/pig-butchering** (`romance_scam` — money
+   pattern only, protected attributes contractually excluded),
+   11. **ad fraud** (`ad_fraud` — CTIT, SDK spoofing, empty conversions),
+   12. **card/ATM/cheque** (`card_atm` — impossible travel via caller-fed
+   speed, card testing, skimming clusters, kiting window).
+13. **Deepfake / injection attacks on liveness** — deepfake forensics and
+    challenge-response liveness already existed (Round 10, Lane L); the
+    missing half was the camera-INJECTION lane, now added as
+    `doc-verification/injection.py`: virtual-camera/encoder byte signatures,
+    mid-sequence dimension changes, machine-regular capture timing,
+    impossible challenge pace, caller-fed device attestation (Play
+    Integrity / App Attest), and a pluggable remote model
+    (`INJECTION_MODEL_URL`; `not_configured` when unset — never fabricated).
+    Wired into `POST /api/v1/biometric/liveness/verify-frames`: hard
+    evidence forces "spoof", soft evidence downgrades "live" to
+    "inconclusive".
+
+UI/UX: a Fraud Signals console (`frontend/src/pages/FraudSignalsConsole.tsx`,
+nav "Fraud Signals") sources the detector list live from `GET /health`, runs
+shadow-mode evaluations by default (enforce is an explicit opt-in), and shows
+the per-detector shadow score distribution and tamper-evident audit-chain
+verification.
