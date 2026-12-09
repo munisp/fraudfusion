@@ -54,6 +54,12 @@ def _report_lines(result: dict[str, Any]) -> list[str]:
         "surveyor_verification",
         "coordinate_verification",
         "fraud_detection",
+        "title_ladder",
+        "gazette_coverage",
+        "chart_survey",
+        "price_benchmark",
+        "perfection_estimate",
+        "field_report",
     ):
         value = result.get(section)
         if value:

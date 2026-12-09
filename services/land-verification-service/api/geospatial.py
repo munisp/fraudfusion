@@ -101,6 +101,34 @@ def _segments_intersect(p1: Coord, p2: Coord, p3: Coord, p4: Coord) -> bool:
     return ((d1 > 0) != (d2 > 0)) and ((d3 > 0) != (d4 > 0))
 
 
+def polygon_contains(container: list[Coord], containee: list[Coord]) -> bool:
+    """True iff ``containee`` lies wholly inside ``container``.
+
+    Used for Gazette/excision coverage: the gazetted excision polygon must
+    CONTAIN the surveyed parcel polygon, else the excision does not actually
+    cover the plot being sold (the classic Ibeju-Lekki/Epe scam — a gazette
+    exists, but for different coordinates).
+
+    Rule: every containee vertex must be inside the container AND no
+    containee edge may cross a container edge. Boundary vertices count as
+    inside (ray-casting tolerance documented at parcel scale).
+    """
+    if len(container) < 3 or len(containee) < 3:
+        return False
+    if not _bbox_overlap(_bbox(container), _bbox(containee)):
+        return False
+    if not all(_point_in_polygon(p, container) for p in containee):
+        return False
+    nc, ne = len(container), len(containee)
+    for i in range(ne):
+        for j in range(nc):
+            if _segments_intersect(
+                    containee[i], containee[(i + 1) % ne],
+                    container[j], container[(j + 1) % nc]):
+                return False
+    return True
+
+
 def polygons_overlap(a: list[Coord], b: list[Coord]) -> bool:
     """True iff two beacon polygons share any land (vertex containment or
     edge intersection), with a bounding-box pre-filter."""

@@ -1130,3 +1130,103 @@ def fraud_typologies(state: Optional[str] = None,
                                 "parcels_registered": s["n"]} for s in sellers],
             "window_days": VELOCITY_DAYS,
             "velocity_threshold": VELOCITY_MAX}
+
+
+# ------------------------------------------------ Lagos title-check pack ---
+class LagosTitleCheckInput(BaseModel):
+    """One-shot Lagos due-diligence advisory (Round 30): title ladder,
+    gazette coverage, survey charting, price benchmark, perfection costs,
+    and structured field report — composed into one scored verdict.
+
+    Advisory only: nothing is persisted, and every absent input is reported
+    unavailable rather than assumed clean. `overlays=None` means no overlay
+    source configured (charting unavailable); `overlays=[]` means overlays
+    were checked and none intersect (free)."""
+    title_records: list[dict[str, Any]] = Field(default_factory=list)
+    seller_name: Optional[str] = None
+    beacons: Any = None
+    gazette_record: Optional[dict[str, Any]] = None
+    overlays: Optional[list[dict[str, Any]]] = None
+    asking_price_ngn: Optional[float] = None
+    area: Optional[str] = None
+    plot_sqm: float = 600.0
+    title_tier: Optional[str] = None
+    purchase_price_ngn: Optional[float] = None
+    assessed_value_ngn: Optional[float] = None
+    area_tier: str = "standard"
+    field_report: Optional[dict[str, Any]] = None
+
+
+@router.post("/api/v1/lagos/title-check")
+def lagos_title_check(payload: LagosTitleCheckInput) -> dict[str, Any]:
+    from api import field_report, gazette, perfection_costs, price_benchmarks, title_ladder
+
+    factors: list[dict[str, Any]] = []
+
+    def _factor(code: str, detail: str, penalty: Optional[int] = None) -> None:
+        f: dict[str, Any] = {"code": code, "detail": detail}
+        if penalty is not None:
+            f["penalty"] = penalty
+        factors.append(f)
+
+    signals: dict[str, Any] = {}
+
+    ladder = title_ladder.analyze_title_ladder(
+        payload.title_records, seller_name=payload.seller_name)
+    signals["title_ladder"] = ladder
+    if ladder["score_penalty"]:
+        _factor("title_ladder",
+                "; ".join(i["code"] for i in ladder["issues"]),
+                penalty=ladder["score_penalty"])
+
+    coverage = gazette.excision_coverage(payload.beacons, payload.gazette_record)
+    signals["gazette_coverage"] = coverage
+    if coverage.get("status") == "outside_gazette":
+        _factor("gazette_outside", coverage["detail"], penalty=35)
+
+    chart = gazette.chart_survey(payload.beacons, payload.overlays)
+    signals["chart_survey"] = chart
+    if chart.get("status") == "committed":
+        _factor("chart_committed", chart["detail"])
+
+    price = None
+    if payload.asking_price_ngn is not None and payload.area:
+        price = price_benchmarks.check_asking_price(
+            payload.area, payload.asking_price_ngn,
+            plot_sqm=payload.plot_sqm, title_tier=payload.title_tier)
+        if price.get("status") in ("below_suspicious", "below_caution",
+                                   "above_review"):
+            _factor("price_vs_benchmark", price["detail"],
+                    penalty=price["penalty"])
+    else:
+        price = {"status": "unavailable",
+                 "reason": "asking price / area not supplied"}
+    signals["price_benchmark"] = price
+
+    if payload.purchase_price_ngn is not None or payload.assessed_value_ngn is not None:
+        perfection = perfection_costs.estimate_perfection_costs(
+            payload.purchase_price_ngn, payload.assessed_value_ngn,
+            area_tier=payload.area_tier)
+    else:
+        perfection = {"status": "unavailable",
+                      "reason": "no purchase price or assessed value supplied"}
+    signals["perfection_estimate"] = perfection
+
+    if payload.field_report is not None:
+        field = field_report.analyze_field_report(payload.field_report)
+        if field["score_penalty"]:
+            _factor("field_report",
+                    "; ".join(f["code"] for f in field["factors"]),
+                    penalty=field["score_penalty"])
+    else:
+        field = {"status": "unavailable",
+                 "reason": "no structured field report supplied — site "
+                           "ground-truthing not evidenced"}
+    signals["field_report"] = field
+
+    scored = risk.score_factors(factors)
+    return {"verdict": scored["band"],
+            "risk_score": scored["risk_score"],
+            "band": scored["band"],
+            "factors": scored["factors"],
+            "signals": signals}

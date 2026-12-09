@@ -30,6 +30,10 @@ WEIGHTS: dict[str, int] = {
     "consent_incomplete": 15,
     "notice_period_active": 10,
     "title_chain": 0,  # penalty supplied by title_chain.analyze (0-60)
+    "title_ladder": 0,  # penalty supplied by title_ladder.analyze (0-70)
+    "chart_committed": 45,  # parcel intersects a committed overlay
+    "price_vs_benchmark": 0,  # penalty supplied by price_benchmarks (0-25)
+    "field_report": 0,  # penalty supplied by field_report.analyze (0-60)
 }
 
 BANDS = ((50, "high_risk"), (20, "caution"), (0, "clear"))

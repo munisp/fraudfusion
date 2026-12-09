@@ -1,0 +1,52 @@
+{
+  "meta": {
+    "source": "Third-party Lagos market guide (2026), user-supplied; refresh via this file",
+    "last_updated": "2026-11",
+    "unit": "NGN per standard 600sqm plot",
+    "caveat": "Benchmarks, not gospel — prices vary by exact street and title quality. Used ONLY as a deviation signal."
+  },
+  "areas": {
+    "lekki_phase_1": {
+      "label": "Lekki Phase 1",
+      "tier": "statutory",
+      "low": 600000000,
+      "high": 1500000000,
+      "title_note": "C of O / Governor's Consent"
+    },
+    "sangotedo_abijo_gra": {
+      "label": "Sangotedo / Abijo GRA",
+      "tier": "statutory",
+      "low": 35000000,
+      "high": 45000000,
+      "title_note": "C of O / Governor's Consent"
+    },
+    "ibeju_lekki_expressway_ftz": {
+      "label": "Ibeju-Lekki (near Lekki-Epe Expressway / Free Trade Zone)",
+      "tier": "excision",
+      "low": 8000000,
+      "high": 25000000,
+      "title_note": "Excision, developing infrastructure"
+    },
+    "ibeju_lekki_eleranigbe": {
+      "label": "Ibeju-Lekki (Eleranigbe)",
+      "tier": "excision",
+      "low": 15000000,
+      "high": 45000000,
+      "title_note": "Excision / Survey"
+    },
+    "ibeju_lekki_bogije": {
+      "label": "Ibeju-Lekki (Bogije)",
+      "tier": "excision",
+      "low": 8000000,
+      "high": 25000000,
+      "title_note": "Excision / Survey"
+    },
+    "ibeju_lekki_interior": {
+      "label": "Ibeju-Lekki (interior / far)",
+      "tier": "mixed",
+      "low": 2500000,
+      "high": 6000000,
+      "title_note": "Mixed — verify closest"
+    }
+  }
+}
