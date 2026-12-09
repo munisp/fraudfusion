@@ -23,6 +23,7 @@ a written assessment from the Lands Bureau before agreeing a price.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Optional
 
 STATUTORY_RATES: dict[str, float] = {
@@ -35,17 +36,37 @@ PACKAGE_RATE = sum(STATUTORY_RATES.values())  # 0.03
 
 _PRIME_TIERS = {"prime", "lekki_prime", "prime_lekki"}
 
+# Round 31 (checklist gap 8): the 2026 Blue Book / Fair Market Value
+# schedule takes effect 1 May 2026 and RAISED assessed values. An
+# assessment dated before the effective date was issued under the old
+# schedule and underestimates today's consent fees — flag it.
+BLUE_BOOK_EFFECTIVE_DATE = "2026-05-01"
+
+
+def _assessment_pre_blue_book(assessment_date: Any) -> bool:
+    """True when the supplied assessment predates the Blue Book schedule."""
+    try:
+        dt = datetime.fromisoformat(
+            str(assessment_date).replace("Z", "+00:00")).replace(tzinfo=None)
+        cutoff = datetime.fromisoformat(BLUE_BOOK_EFFECTIVE_DATE)
+        return dt < cutoff
+    except (TypeError, ValueError):
+        return False
+
 
 def estimate_perfection_costs(
     purchase_price_ngn: Optional[float] = None,
     assessed_value_ngn: Optional[float] = None,
     area_tier: str = "standard",
+    assessment_date: Any = None,
 ) -> dict[str, Any]:
     """Estimate the Governor's Consent / perfection package.
 
     assessed_value_ngn: the Lands Bureau / Blue Book assessed value when
     known — the true fee base. purchase_price_ngn is the provisional
     fallback. area_tier "prime" attaches the prime-corridor advisory.
+    assessment_date: date the assessment was issued; assessments predating
+    the Blue Book effective date (1 May 2026) are flagged as underestimates.
     """
     basis_value: Optional[float] = None
     basis = None
@@ -89,6 +110,15 @@ def estimate_perfection_costs(
             "at 10-15% of price, with prime Lekki consent fees quoted at "
             "₦40m–₦90m — budget accordingly and confirm by assessment")
 
+    pre_blue_book = False
+    if basis == "assessed_value" and assessment_date is not None and \
+            _assessment_pre_blue_book(assessment_date):
+        pre_blue_book = True
+        advisories.append(
+            f"Assessment is dated {assessment_date} — BEFORE the Blue Book "
+            f"effective date {BLUE_BOOK_EFFECTIVE_DATE}; the assessed base "
+            "has since risen, so this estimate understates today's fees")
+
     return {
         "status": "estimated",
         "basis": basis,
@@ -99,6 +129,7 @@ def estimate_perfection_costs(
         "advisories": advisories,
         "provenance": {"statutory_package": "consent 1.5% + CGT 0.5% + "
                                             "stamp 0.5% + registration 0.5%",
-                       "blue_book_note": "May-2026 Blue Book / FMV schedule "
-                                         "may lift the assessed base"},
+                       "blue_book_effective_date": BLUE_BOOK_EFFECTIVE_DATE,
+                       "assessment_date": assessment_date,
+                       "assessment_pre_blue_book": pre_blue_book},
     }

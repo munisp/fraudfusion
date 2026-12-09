@@ -1155,11 +1155,23 @@ class LagosTitleCheckInput(BaseModel):
     assessed_value_ngn: Optional[float] = None
     area_tier: str = "standard"
     field_report: Optional[dict[str, Any]] = None
+    # Round 31 (buyer-checklist lanes)
+    encumbrance_search: Optional[dict[str, Any]] = None
+    estate_pack: Optional[dict[str, Any]] = None
+    is_estate: bool = True
+    survey_plan: Optional[dict[str, Any]] = None
+    payment_terms: Optional[dict[str, Any]] = None
+    seller_identity: Optional[dict[str, Any]] = None
+    red_flags: Optional[dict[str, Any]] = None
+    assessment_date: Optional[str] = None
 
 
 @router.post("/api/v1/lagos/title-check")
 def lagos_title_check(payload: LagosTitleCheckInput) -> dict[str, Any]:
-    from api import field_report, gazette, perfection_costs, price_benchmarks, title_ladder
+    from api import (deal_gate, encumbrances, estate_pack, field_report,
+                     gazette, payment_terms, perfection_costs,
+                     price_benchmarks, red_flags, seller_identity,
+                     survey_plan, title_ladder)
 
     factors: list[dict[str, Any]] = []
 
@@ -1206,7 +1218,8 @@ def lagos_title_check(payload: LagosTitleCheckInput) -> dict[str, Any]:
     if payload.purchase_price_ngn is not None or payload.assessed_value_ngn is not None:
         perfection = perfection_costs.estimate_perfection_costs(
             payload.purchase_price_ngn, payload.assessed_value_ngn,
-            area_tier=payload.area_tier)
+            area_tier=payload.area_tier,
+            assessment_date=payload.assessment_date)
     else:
         perfection = {"status": "unavailable",
                       "reason": "no purchase price or assessed value supplied"}
@@ -1224,9 +1237,59 @@ def lagos_title_check(payload: LagosTitleCheckInput) -> dict[str, Any]:
                            "ground-truthing not evidenced"}
     signals["field_report"] = field
 
+    # ---- Round 31 buyer-checklist lanes ------------------------------------
+    enc = encumbrances.analyze_encumbrances(payload.encumbrance_search)
+    signals["encumbrances"] = enc
+    if enc["score_penalty"]:
+        _factor("encumbrances",
+                "; ".join(i["code"] for i in enc["issues"]),
+                penalty=enc["score_penalty"])
+
+    estate = estate_pack.analyze_estate_pack(
+        payload.estate_pack, is_estate=payload.is_estate)
+    signals["estate_pack"] = estate
+    if estate.get("score_penalty"):
+        _factor("estate_pack",
+                "; ".join(i["code"] for i in estate["issues"]),
+                penalty=estate["score_penalty"])
+
+    survey = survey_plan.analyze_survey_plan(
+        payload.survey_plan, parcel_beacons=payload.beacons)
+    signals["survey_plan"] = survey
+    if survey["score_penalty"]:
+        _factor("survey_plan",
+                "; ".join(i["code"] for i in survey["issues"]),
+                penalty=survey["score_penalty"])
+
+    terms = payment_terms.analyze_payment_terms(payload.payment_terms)
+    signals["payment_terms"] = terms
+    if terms["score_penalty"]:
+        _factor("payment_terms",
+                "; ".join(i["code"] for i in terms["issues"]),
+                penalty=terms["score_penalty"])
+
+    identity = seller_identity.analyze_seller_identity(payload.seller_identity)
+    signals["seller_identity"] = identity
+    if identity["score_penalty"]:
+        _factor("seller_identity",
+                "; ".join(i["code"] for i in identity["issues"]),
+                penalty=identity["score_penalty"])
+
+    flags = red_flags.analyze_red_flags(payload.red_flags)
+    signals["red_flags"] = flags
+    if flags["score_penalty"]:
+        _factor("red_flags",
+                "; ".join(i["code"] for i in flags["issues"]),
+                penalty=flags["score_penalty"])
+
+    # ---- deal gate: the checklist's deal rule ------------------------------
+    gate = deal_gate.evaluate_deal_gate(signals)
+
     scored = risk.score_factors(factors)
-    return {"verdict": scored["band"],
+    verdict = "blocked" if gate["status"] == "blocked" else scored["band"]
+    return {"verdict": verdict,
             "risk_score": scored["risk_score"],
             "band": scored["band"],
             "factors": scored["factors"],
+            "deal_gate": gate,
             "signals": signals}

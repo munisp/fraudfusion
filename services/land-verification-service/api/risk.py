@@ -34,6 +34,13 @@ WEIGHTS: dict[str, int] = {
     "chart_committed": 45,  # parcel intersects a committed overlay
     "price_vs_benchmark": 0,  # penalty supplied by price_benchmarks (0-25)
     "field_report": 0,  # penalty supplied by field_report.analyze (0-60)
+    # Round 31 (buyer-checklist lanes; penalties supplied by each module)
+    "encumbrances": 0,  # penalty supplied by encumbrances.analyze (0-70)
+    "estate_pack": 0,  # penalty supplied by estate_pack.analyze (0-60)
+    "survey_plan": 0,  # penalty supplied by survey_plan.analyze (0-60)
+    "payment_terms": 0,  # penalty supplied by payment_terms.analyze (0-60)
+    "seller_identity": 0,  # penalty supplied by seller_identity (0-50)
+    "red_flags": 0,  # penalty supplied by red_flags.analyze (0-60)
 }
 
 BANDS = ((50, "high_risk"), (20, "caution"), (0, "clear"))

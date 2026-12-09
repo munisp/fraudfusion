@@ -266,18 +266,35 @@ class TestLagosTitleCheckEndpoint:
             "asking_price_ngn": 800_000_000,
             "area": "lekki_phase_1",
             "purchase_price_ngn": 800_000_000,
+            # Round 31: the deal gate requires verified search + survey plan
+            "encumbrance_search": {"records": [], "search_date": "2026-12-01"},
+            "survey_plan": {"signed": True, "photocopied": False,
+                            "surveyor_registered": True,
+                            "coordinates": INSIDE},
+            # Round 31 lanes verified clean (standalone purchase)
+            "is_estate": False,
+            "payment_terms": {"method": "bank_transfer", "payee_name": "Mr B",
+                              "title_holder_name": "Mr B",
+                              "deed_receipt_same_day": True},
+            "seller_identity": {"id_type": "nin", "id_name": "Mr B",
+                                "title_holder_name": "Mr B",
+                                "id_verified": True,
+                                "receipt_provided": True},
+            "red_flags": {"title_coming": False},
         }
         resp = client.post("/api/v1/lagos/title-check", json=body)
         assert resp.status_code == 200
         data = resp.json()
         assert data["verdict"] == "clear"
+        assert data["deal_gate"]["status"] == "proceed"
         assert data["signals"]["perfection_estimate"]["status"] == "estimated"
         assert data["signals"]["chart_survey"]["status"] == "free"
 
     def test_scam_pack_high_risk(self, client):
         """The playbook's worst case: excision in process, seller not the
         recorded owner, outside the gazette, committed overlay, and a price
-        60% below the corridor floor — must score high_risk."""
+        60% below the corridor floor — must score high_risk AND be blocked
+        by the deal gate (Round 31)."""
         body = {
             "title_records": [
                 {"owner_name": "Family X", "transfer_type": "excision",
@@ -294,7 +311,8 @@ class TestLagosTitleCheckEndpoint:
         resp = client.post("/api/v1/lagos/title-check", json=body)
         assert resp.status_code == 200
         data = resp.json()
-        assert data["verdict"] == "high_risk"
+        assert data["band"] == "high_risk"
+        assert data["verdict"] == "blocked"  # committed overlay + no search
         codes = {f["code"] for f in data["factors"]}
         assert "title_ladder" in codes
         assert "gazette_outside" in codes

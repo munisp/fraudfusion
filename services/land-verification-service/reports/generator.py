@@ -60,6 +60,13 @@ def _report_lines(result: dict[str, Any]) -> list[str]:
         "price_benchmark",
         "perfection_estimate",
         "field_report",
+        "encumbrances",
+        "estate_pack",
+        "survey_plan",
+        "payment_terms",
+        "seller_identity",
+        "red_flags",
+        "deal_gate",
     ):
         value = result.get(section)
         if value:
