@@ -572,7 +572,8 @@ def create_app(db: Database | None = None, flush_threshold: int | None = None) -
         event = json.loads(raw or b"{}")
         if event.get("event") != "charge.success":
             return {"status": "ignored", "event": event.get("event")}
-        reference = (event.get("data") or {}).get("reference")
+        data = event.get("data") or {}
+        reference = data.get("reference")
         row = database.query_one(
             "SELECT * FROM billing_invoices WHERE id = :id", {"id": reference})
         if row is None:
@@ -582,8 +583,79 @@ def create_app(db: Database | None = None, flush_threshold: int | None = None) -
         if row["status"] != "issued":
             raise HTTPException(status.HTTP_409_CONFLICT,
                                 f"invoice is {row['status']}, not issued")
+
+        # W4: record the settlement and verify the settled amount covers the
+        # invoice total BEFORE marking paid. Paystack reports amounts in
+        # kobo; a short payment is recorded for analyst review and rejected,
+        # never silently accepted.
+        amount_kobo = int(data.get("amount") or 0)
+        covers = amount_kobo >= int(row["total_kobo"])
+        database.execute(
+            "INSERT INTO billing_settlements (id, invoice_id, tenant_id, reference, "
+            "amount_kobo, currency, channel, amount_covers_invoice, raw_event, received_at) "
+            "VALUES (:id, :inv, :t, :ref, :amt, :cur, :ch, :covers, :raw, :now) "
+            "ON CONFLICT (invoice_id, reference) DO NOTHING",
+            {"id": str(uuid.uuid4()), "inv": row["id"], "t": row["tenant_id"],
+             "ref": reference, "amt": amount_kobo,
+             "cur": (data.get("currency") or "NGN")[:3],
+             "ch": data.get("channel"), "covers": covers,
+             "raw": json.dumps(data), "now": utcnow()},
+        )
+        if not covers:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"settled amount {amount_kobo} kobo is below invoice total "
+                f"{row['total_kobo']} kobo; recorded for reconciliation review")
         _mark_invoice_paid(database, row)
         return {"status": "paid", "invoice_id": row["id"]}
+
+    # -- reconciliation -----------------------------------------------------
+
+    @app.get("/v1/billing/reconciliation")
+    def reconciliation_report(period: str = Query(..., pattern=r"^[0-9]{4}-[0-9]{2}$"),
+                              tenant_id: str | None = Query(default=None),
+                              principal: Principal = Depends(get_current_principal)):
+        """Money loop truth report for one billing period.
+
+        Cross-checks invoices against recorded settlements and answers the
+        three questions finance asks:
+          * paid invoices with NO settlement evidence (manual payments),
+          * settlements whose amount did NOT cover the invoice (mismatches),
+          * issued-but-unpaid invoices (the dunning pipeline's input).
+        Numbers come from the database only; nothing is extrapolated.
+        """
+        if not principal.is_admin:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "billing admin role required")
+        params: dict[str, Any] = {"period": period}
+        scope = ""
+        if tenant_id:
+            scope = " AND i.tenant_id = :tenant"
+            params["tenant"] = tenant_id
+
+        invoices = database.query(
+            f"SELECT i.id, i.tenant_id, i.status, i.total_kobo, i.paid_at "
+            f"FROM billing_invoices i WHERE i.period = :period{scope}", params)
+        settlements = database.query(
+            "SELECT s.invoice_id, s.amount_kobo, s.amount_covers_invoice, s.received_at "
+            "FROM billing_settlements s JOIN billing_invoices i ON i.id = s.invoice_id "
+            f"WHERE i.period = :period{scope}", params)
+
+        settled_invoice_ids = {s["invoice_id"] for s in settlements}
+        paid = [i for i in invoices if i["status"] == "paid"]
+        return {
+            "period": period,
+            "tenant_id": tenant_id,
+            "invoices_total": len(invoices),
+            "invoices_paid": len(paid),
+            "invoices_issued_unpaid": sum(1 for i in invoices if i["status"] == "issued"),
+            "invoiced_total_kobo": sum(int(i["total_kobo"]) for i in invoices),
+            "settled_total_kobo": sum(int(s["amount_kobo"]) for s in settlements),
+            "paid_without_settlement": [
+                i["id"] for i in paid if i["id"] not in settled_invoice_ids],
+            "short_settlements": [
+                {"invoice_id": s["invoice_id"], "amount_kobo": int(s["amount_kobo"])}
+                for s in settlements if not s["amount_covers_invoice"]],
+        }
 
     # -- dunning -----------------------------------------------------------------
     @app.post("/v1/billing/dunning/run")

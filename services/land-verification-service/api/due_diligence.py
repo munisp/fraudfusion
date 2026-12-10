@@ -1167,14 +1167,21 @@ class LagosTitleCheckInput(BaseModel):
     # Round 32 (state profiles)
     state: str = "lagos"
     ground_rent: Optional[dict[str, Any]] = None
+    # Round 33 (W3): live registry verification — seller ID via NIMC/NIBSS,
+    # developer via CAC. Values flow into identity_adapters; results take
+    # precedence over the caller-fed booleans above.
+    seller_id_value: Optional[str] = None
+    seller_id_type: Optional[str] = None  # nin | bvn
+    developer_rc_number: Optional[str] = None
 
 
 @router.post("/api/v1/lagos/title-check")
 def lagos_title_check(payload: LagosTitleCheckInput) -> dict[str, Any]:
     from api import (deal_gate, encumbrances, estate_pack, field_report,
-                     gazette, ground_rent, payment_terms, perfection_costs,
-                     price_benchmarks, red_flags, seller_identity,
-                     state_profiles, survey_plan, title_ladder)
+                     gazette, ground_rent, identity_adapters, payment_terms,
+                     perfection_costs, price_benchmarks, red_flags,
+                     seller_identity, state_profiles, survey_plan,
+                     title_ladder)
 
     # Round 32: resolve the state profile first — every lane parameterizes
     # itself from it (consent authority, tariffs, excision applicability,
@@ -1269,8 +1276,16 @@ def lagos_title_check(payload: LagosTitleCheckInput) -> dict[str, Any]:
                 "; ".join(i["code"] for i in enc["issues"]),
                 penalty=enc["score_penalty"])
 
+    # Round 33 (W3): live registry verification feeds the lanes.
+    cac_result = None
+    if payload.developer_rc_number:
+        developer_name = (payload.estate_pack or {}).get("developer_name")
+        cac_result = identity_adapters.verify_developer(
+            payload.developer_rc_number, developer_name=developer_name)
+
     estate = estate_pack.analyze_estate_pack(
-        payload.estate_pack, is_estate=payload.is_estate)
+        payload.estate_pack, is_estate=payload.is_estate,
+        cac_result=cac_result)
     signals["estate_pack"] = estate
     if estate.get("score_penalty"):
         _factor("estate_pack",
@@ -1292,7 +1307,13 @@ def lagos_title_check(payload: LagosTitleCheckInput) -> dict[str, Any]:
                 "; ".join(i["code"] for i in terms["issues"]),
                 penalty=terms["score_penalty"])
 
-    identity = seller_identity.analyze_seller_identity(payload.seller_identity)
+    id_verification = None
+    if payload.seller_id_value and payload.seller_id_type:
+        id_verification = identity_adapters.verify_seller_id(
+            payload.seller_id_type, payload.seller_id_value)
+
+    identity = seller_identity.analyze_seller_identity(
+        payload.seller_identity, verification=id_verification)
     signals["seller_identity"] = identity
     if identity["score_penalty"]:
         _factor("seller_identity",

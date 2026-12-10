@@ -567,7 +567,11 @@ def test_webhook_charge_success_marks_invoice_paid_and_resumes_subscription(db, 
     # Simulate dunning: subscription past_due before the payment lands.
     db.execute("UPDATE billing_subscriptions SET status = 'past_due' WHERE tenant_id = 'tenant-1'")
 
-    raw = json.dumps({"event": "charge.success", "data": {"reference": invoice_id}}).encode()
+    total = db.query_one("SELECT total_kobo FROM billing_invoices WHERE id = :id",
+                         {"id": invoice_id})["total_kobo"]
+    raw = json.dumps({"event": "charge.success", "data": {
+        "reference": invoice_id, "amount": total, "currency": "NGN",
+        "channel": "card"}}).encode()
     resp = client.post("/webhooks/paystack", content=raw, headers=_paystack_headers(raw))
     assert resp.status_code == 200, resp.text
     assert resp.json() == {"status": "paid", "invoice_id": invoice_id}
@@ -591,6 +595,109 @@ def test_webhook_unknown_reference_and_unrelated_event(db, monkeypatch):
     other = json.dumps({"event": "transfer.success", "data": {"reference": "x"}}).encode()
     resp = client.post("/webhooks/paystack", content=other, headers=_paystack_headers(other))
     assert resp.status_code == 200 and resp.json()["status"] == "ignored"
+
+
+# ---------------------------------------------------------------------------
+# W4: settlement recording + reconciliation report
+# ---------------------------------------------------------------------------
+
+def test_webhook_short_payment_rejected_and_recorded(db, monkeypatch):
+    """A charge.success for LESS than the invoice total must not mark the
+    invoice paid — the settlement is recorded flagged for review instead."""
+    monkeypatch.setenv("PAYSTACK_SECRET_KEY", PAYSTACK_TEST_SECRET)
+    client = make_client(db, TENANT_USER)
+    invoice_id = _generate_issued_invoice(client, db)
+    total = db.query_one("SELECT total_kobo FROM billing_invoices WHERE id = :id",
+                         {"id": invoice_id})["total_kobo"]
+    assert total > 0
+
+    raw = json.dumps({"event": "charge.success", "data": {
+        "reference": invoice_id, "amount": total - 1, "currency": "NGN"}}).encode()
+    resp = client.post("/webhooks/paystack", content=raw, headers=_paystack_headers(raw))
+    assert resp.status_code == 409
+    assert "below invoice total" in resp.json()["detail"]
+
+    row = db.query_one("SELECT status FROM billing_invoices WHERE id = :id", {"id": invoice_id})
+    assert row["status"] == "issued"  # NOT paid
+    settlement = db.query_one(
+        "SELECT amount_kobo, amount_covers_invoice FROM billing_settlements WHERE invoice_id = :id",
+        {"id": invoice_id})
+    assert settlement["amount_kobo"] == total - 1
+    assert settlement["amount_covers_invoice"] is False
+
+
+def test_webhook_records_settlement_evidence(db, monkeypatch):
+    monkeypatch.setenv("PAYSTACK_SECRET_KEY", PAYSTACK_TEST_SECRET)
+    client = make_client(db, TENANT_USER)
+    invoice_id = _generate_issued_invoice(client, db)
+    total = db.query_one("SELECT total_kobo FROM billing_invoices WHERE id = :id",
+                         {"id": invoice_id})["total_kobo"]
+    raw = json.dumps({"event": "charge.success", "data": {
+        "reference": invoice_id, "amount": total + 500, "currency": "NGN",
+        "channel": "bank_transfer"}}).encode()
+    resp = client.post("/webhooks/paystack", content=raw, headers=_paystack_headers(raw))
+    assert resp.status_code == 200
+    settlement = db.query_one(
+        "SELECT amount_kobo, channel, amount_covers_invoice, raw_event "
+        "FROM billing_settlements WHERE invoice_id = :id", {"id": invoice_id})
+    assert settlement["amount_kobo"] == total + 500
+    assert settlement["channel"] == "bank_transfer"
+    assert settlement["amount_covers_invoice"] is True
+    # Raw event preserved for audit.
+    raw_event = settlement["raw_event"]
+    if isinstance(raw_event, str):
+        raw_event = json.loads(raw_event)
+    assert raw_event["channel"] == "bank_transfer"
+
+
+def test_reconciliation_report(db, monkeypatch):
+    monkeypatch.setenv("PAYSTACK_SECRET_KEY", PAYSTACK_TEST_SECRET)
+    client = make_client(db, TENANT_USER)
+
+    # Invoice A: paid via webhook with covering amount.
+    invoice_a = _generate_issued_invoice(client, db, period="2026-09")
+    total_a = db.query_one("SELECT total_kobo FROM billing_invoices WHERE id = :id",
+                           {"id": invoice_a})["total_kobo"]
+    raw = json.dumps({"event": "charge.success", "data": {
+        "reference": invoice_a, "amount": total_a}}).encode()
+    assert client.post("/webhooks/paystack", content=raw,
+                       headers=_paystack_headers(raw)).status_code == 200
+
+    # Invoice B: paid manually (no settlement evidence).
+    invoice_b = db.query_one(
+        "SELECT id FROM billing_invoices WHERE tenant_id = 'tenant-1' "
+        "AND period = '2026-09' AND status = 'draft'", {}) or None
+    # tenant+period is UNIQUE, so seed a second tenant's period manually.
+    db.execute("INSERT INTO tenants (id, organization, contact_email, owner_sub) "
+               "VALUES ('tenant-2', 'Second Tenant', 'two@example.com', 'user-1') "
+               "ON CONFLICT (id) DO NOTHING")
+    db.execute(
+        "INSERT INTO billing_invoices (id, tenant_id, period, line_items, subtotal_kobo, "
+        "vat_kobo, total_kobo, status, issued_at) VALUES ('inv-manual-1', 'tenant-2', "
+        "'2026-09', '[]', 100000, 7500, 107500, 'paid', now())", {})
+
+    admin = make_client(db, ADMIN)
+    resp = admin.get("/v1/billing/reconciliation", params={"period": "2026-09"})
+    assert resp.status_code == 200, resp.text
+    report = resp.json()
+    assert report["invoices_total"] == 2
+    assert report["invoices_paid"] == 2
+    assert report["invoiced_total_kobo"] == total_a + 107500
+    assert report["settled_total_kobo"] == total_a
+    assert report["paid_without_settlement"] == ["inv-manual-1"]
+    assert report["short_settlements"] == []
+
+    # Tenant scoping works.
+    scoped = admin.get("/v1/billing/reconciliation",
+                       params={"period": "2026-09", "tenant_id": "tenant-2"}).json()
+    assert scoped["invoices_total"] == 1
+    assert scoped["paid_without_settlement"] == ["inv-manual-1"]
+
+
+def test_reconciliation_requires_admin(db):
+    non_admin = make_client(db, TENANT_USER)
+    resp = non_admin.get("/v1/billing/reconciliation", params={"period": "2026-09"})
+    assert resp.status_code == 403
 
 
 # ---------------------------------------------------------------------------

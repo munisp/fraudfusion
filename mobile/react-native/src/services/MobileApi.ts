@@ -99,6 +99,12 @@ export const MobileApi = {
   biometricChallenge: (sessionId: string): Promise<{ challengeId: string; prompt: string }> => send('post', `/kyc/sessions/${sessionId}/biometric-challenge`),
   submitBiometric: (sessionId: string, challengeId: string): Promise<KycSession> => send('post', `/kyc/sessions/${sessionId}/biometric-challenge/${challengeId}/complete`),
   submitVideoKyc: (sessionId: string, videoReference: string): Promise<KycSession> => send('post', `/kyc/sessions/${sessionId}/video`, { videoReference }, UPLOAD_TIMEOUT_MS),
+  // Land vertical (W12): attach a site-inspection field report to a land
+  // verification. The backend scores it via
+  // land-verification-service/api/field_report.py — "Not checked" inputs
+  // stay unset so the analyzer reports them as unavailable coverage.
+  submitFieldReport: (verificationId: string, report: Record<string, unknown>): Promise<unknown> =>
+    send('post', `/land/verifications/${verificationId}/field-report`, report),
   // Device-tamper report (TamperService wiring). Best-effort: failures are
   // logged, never thrown — the local session wipe must not be masked by a
   // reporting outage.

@@ -48,6 +48,9 @@ _PENALTIES = {
     "no_layout_approval": 25,
     "no_allocation_letter": 20,
     "developer_unverified": 15,
+    "developer_not_found": 35,
+    "developer_name_mismatch": 25,
+    "developer_inactive": 30,
     "pack_unavailable": 15,
 }
 
@@ -56,12 +59,51 @@ def _s(value: Any) -> str:
     return str(value or "").strip()
 
 
+def _apply_cac_result(issues: list[dict[str, Any]],
+                      cac_result: Optional[dict[str, Any]]) -> None:
+    """Round 33 (W3): fold a live CAC lookup into the lane.
+
+    found (+name match) clears developer_unverified; not_found / inactive /
+    name_mismatch are hard findings; unavailable keeps the manual penalty
+    WITH the reason.
+    """
+    if not cac_result:
+        return
+    status = cac_result.get("status")
+
+    def issue(code: str, detail: str) -> None:
+        issues.append({"code": code, "detail": detail, "penalty": _PENALTIES[code]})
+
+    if status == "found" and not cac_result.get("name_mismatch"):
+        return  # CAC-confirmed
+    if status == "found" and cac_result.get("name_mismatch"):
+        issue("developer_name_mismatch", cac_result.get("reason", ""))
+    elif status == "inactive":
+        issue("developer_inactive",
+              cac_result.get("reason") or
+              "CAC records the developer as inactive — a struck-off or "
+              "dormant company cannot validly allocate land")
+    elif status == "not_found":
+        issue("developer_not_found",
+              "RC number not found in the CAC registry — the 'developer' "
+              "may not be a registered company at all")
+    else:  # unavailable
+        issue("developer_unverified",
+              f"CAC verification unavailable: {cac_result.get('reason', status)}")
+
+
 def analyze_estate_pack(pack: Optional[dict[str, Any]],
-                        is_estate: bool = True) -> dict[str, Any]:
+                        is_estate: bool = True,
+                        cac_result: Optional[dict[str, Any]] = None,
+                        ) -> dict[str, Any]:
     """Analyze the developer's estate pack. None + is_estate -> unavailable.
 
     is_estate=False means the parcel is a standalone (non-estate) purchase;
     the lane then reports not_applicable rather than unavailable.
+
+    cac_result (Round 33, W3): live CAC registry result from
+    identity_adapters.verify_developer(); takes precedence over the
+    caller-fed developer_registered boolean.
     """
     if pack is None:
         if not is_estate:
@@ -103,14 +145,23 @@ def analyze_estate_pack(pack: Optional[dict[str, Any]],
               "no allocation letter tying this plot to the buyer — the "
               "buyer's claim to THIS plot is undocumented")
 
-    if pack.get("developer_registered") is False:
+    if pack.get("developer_registered") is False and not cac_result:
         issue("developer_unverified",
               "developer registration not confirmed (CAC) — counterparty "
               "identity unverified")
+    _apply_cac_result(issues, cac_result)
 
     penalty = min(sum(i["penalty"] for i in issues), 60)
-    return {"status": "complete" if not issues else "defective",
-            "plot_number": _s(pack.get("plot_number")) or None,
-            "developer_name": _s(pack.get("developer_name")) or None,
-            "issues": issues,
-            "score_penalty": penalty}
+    out: dict[str, Any] = {"status": "complete" if not issues else "defective",
+                           "plot_number": _s(pack.get("plot_number")) or None,
+                           "developer_name": _s(pack.get("developer_name")) or None,
+                           "issues": issues,
+                           "score_penalty": penalty}
+    if cac_result:
+        out["cac_verification"] = {
+            "status": cac_result.get("status"),
+            "adapter": cac_result.get("adapter"),
+            "source": cac_result.get("source"),
+            "company": cac_result.get("company"),
+        }
+    return out

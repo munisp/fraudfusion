@@ -1,0 +1,107 @@
+# Round 33, W13: land-verification-service SLOs + release gates for
+# rule/weight changes.
+#
+# Two artifacts in one manifest:
+#   1. A PrometheusRule with SLO alert definitions for the land vertical.
+#   2. A ConfigMap the CI release gate reads: any pull request that touches
+#      the rule/weight files listed below must carry the
+#      `land-rules-reviewed` label AND pass the golden-fixture suite before
+#      merge. The gate script lives in scripts/check_land_release_gate.sh.
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: land-verification-slos
+  namespace: fraudfusion
+  labels:
+    team: land-vertical
+spec:
+  groups:
+    - name: land-verification.slo
+      interval: 30s
+      rules:
+        # Availability SLO: 99.5% of /api/v1/verify calls succeed over 30d.
+        # Burn-rate alerting: fast burn (1h) pages, slow burn (6h) tickets.
+        - alert: LandVerifyAvailabilityFastBurn
+          expr: |
+            (
+              sum(rate(http_requests_total{service="land-verification",route="/api/v1/verify",code=~"5.."}[1h]))
+              /
+              sum(rate(http_requests_total{service="land-verification",route="/api/v1/verify"}[1h]))
+            ) > 0.0144
+          for: 5m
+          labels:
+            severity: page
+            slo: land-verify-availability
+          annotations:
+            summary: "Land verify 5xx ratio burning the 99.5% SLO 14.4x fast"
+        - alert: LandVerifyAvailabilitySlowBurn
+          expr: |
+            (
+              sum(rate(http_requests_total{service="land-verification",route="/api/v1/verify",code=~"5.."}[6h]))
+              /
+              sum(rate(http_requests_total{service="land-verification",route="/api/v1/verify"}[6h]))
+            ) > 0.006
+          for: 30m
+          labels:
+            severity: ticket
+            slo: land-verify-availability
+          annotations:
+            summary: "Land verify 5xx ratio burning the 99.5% SLO at 6x"
+        # Latency SLO: p95 of the full due-diligence pack < 8s (registry
+        # fan-out dominates; charting is CPU-local).
+        - alert: LandVerifyLatencyP95
+          expr: |
+            histogram_quantile(0.95,
+              sum(rate(http_request_duration_seconds_bucket{service="land-verification",route="/api/v1/verify"}[10m])) by (le)
+            ) > 8
+          for: 15m
+          labels:
+            severity: ticket
+            slo: land-verify-latency
+          annotations:
+            summary: "Land verify p95 latency above 8s for 15m"
+        # Honest-unavailability guard: the share of verifications reporting
+        # a registry as UNAVAILABLE should stay low; a spike means an
+        # upstream (NIMC/NIBSS/CAC) outage or a credential failure — page
+        # because the deal gate will start blocking real deals.
+        - alert: LandRegistryUnavailableSpike
+          expr: |
+            sum(rate(land_registry_verifications_total{result="unavailable"}[30m])) by (registry)
+            /
+            sum(rate(land_registry_verifications_total[30m])) by (registry)
+            > 0.2
+          for: 15m
+          labels:
+            severity: page
+            slo: land-registry-integrity
+          annotations:
+            summary: "Over 20% of {{ $labels.registry }} checks returning unavailable"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: land-release-gates
+  namespace: fraudfusion
+  labels:
+    team: land-vertical
+data:
+  # Any PR touching these paths must satisfy the gate below. Read by
+  # scripts/check_land_release_gate.sh in CI.
+  guarded_paths: |
+    services/land-verification-service/api/risk.py
+    services/land-verification-service/api/seller_identity.py
+    services/land-verification-service/api/estate_pack.py
+    services/land-verification-service/api/deal_gate.py
+    services/land-verification-service/api/red_flags.py
+    services/land-verification-service/api/state_profiles.py
+    services/land-verification-service/api/ground_rent.py
+  requirements: |
+    1. PR carries the label "land-rules-reviewed" (a second land-domain
+       reviewer acknowledged the scoring change).
+    2. The golden-fixture suite passes: pytest services/land-verification-service
+       must be green on the PR head — the fixtures pin the expected verdict
+       for canonical scam/clean packs, so any weight drift that flips a
+       verdict fails the gate.
+    3. The PR description states the expected verdict delta (which fixture
+       outcomes change and why); "no fixture changes" is a valid answer.

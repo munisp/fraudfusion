@@ -55,12 +55,13 @@ def seed_review(db, status="pending", rid="rev-1"):
     )
 
 
-def seed_kyc(db, rid="kyc-1", actor="kyc-submitter", decision="manual_review"):
+def seed_kyc(db, rid="kyc-1", actor="kyc-submitter", decision="manual_review",
+             tenant="default"):
     db.execute(
-        "INSERT INTO kyc_requests (id, customer_id, level, tier, status, decision,"
-        " risk_score, risk_level, actor_sub) VALUES (:id, 'cust-1', 'enhanced', 'tier_2',"
-        " 'completed', :dec, 0.6, 'medium', :actor)",
-        {"id": rid, "dec": decision, "actor": actor},
+        "INSERT INTO kyc_requests (id, tenant_id, customer_id, level, tier, status,"
+        " decision, risk_score, risk_level, actor_sub) VALUES (:id, :t, 'cust-1',"
+        " 'enhanced', 'tier_2', 'completed', :dec, 0.6, 'medium', :actor)",
+        {"id": rid, "t": tenant, "dec": decision, "actor": actor},
     )
 
 
@@ -411,4 +412,49 @@ class TestInvestigatorDecisions:
         resp = client.post("/api/v1/backoffice/investigator-decisions",
                            json={"transaction_id": "tx-ml-1",
                                  "confirmed_fraud": True})
+        assert resp.status_code == 404
+
+
+class TestTenantIsolationSweep:
+    """W8/W15: every backoffice surface must be tenant-scoped. The OPS
+    principal is tenant "default"; rows seeded under "other-tenant" must be
+    invisible and unactionable."""
+
+    def test_kyc_override_cross_tenant_404(self, db):
+        seed_kyc(db, tenant="other-tenant")
+        client = make_client(db)
+        resp = client.post(
+            "/api/v1/backoffice/kyc/verifications/kyc-1/override",
+            json={"decision": "approve", "reason": "cross-tenant attempt"})
+        assert resp.status_code == 404
+
+    def test_kyc_list_cross_tenant_hidden(self, db):
+        seed_kyc(db, tenant="other-tenant")
+        client = make_client(db)
+        body = client.get("/api/v1/backoffice/kyc/verifications").json()
+        assert body["total"] == 0
+
+    def test_document_review_cross_tenant_hidden(self, db):
+        db.execute(
+            "INSERT INTO document_reviews (id, tenant_id, document_id, document_type,"
+            " status, customer_id, customer_name, submitter_id, risk_score) VALUES"
+            " ('rev-x', 'other-tenant', 'doc-x', 'c_of_o', 'pending', 'cust-9',"
+            " 'John Doe', 'sub-9', 0.5)")
+        client = make_client(db)
+        body = client.get("/api/v1/backoffice/documents/reviews").json()
+        assert body["total"] == 0
+        resp = client.get("/api/v1/backoffice/documents/reviews/rev-x")
+        assert resp.status_code == 404
+
+    def test_fraud_alert_cross_tenant_hidden(self, db):
+        db.execute(
+            "INSERT INTO fraud_alerts (id, tenant_id, alert_type, severity, status,"
+            " customer_id, customer_name, description, amount, currency, risk_score,"
+            " indicators) VALUES ('al-x', 'other-tenant', 'identity', 'high', 'open',"
+            " 'cust-9', 'Jane', 'x', 100, 'NGN', 0.9, '[]')")
+        client = make_client(db)
+        body = client.get("/api/v1/backoffice/fraud/alerts").json()
+        assert body["total"] == 0
+        resp = client.post("/api/v1/backoffice/fraud/alerts/al-x/status",
+                           json={"status": "investigating"})
         assert resp.status_code == 404

@@ -268,6 +268,19 @@ class TestMemartConsistency:
             f"/api/v1/onboarding/kyb/{resp.json()['applicationId']}/verification").json()
         assert verdict["consistency"]["memart_cac_name_consistent"] is True
 
+    def test_no_unfilled_placeholder_leaks(self, db):
+        """W9 audit guard: deferred memart slots must ALWAYS be filled by the
+        second pass — no None placeholder may survive into the response,
+        regardless of document ordering or count."""
+        client = make_client(db, TENANT)
+        resp = submit(client, [memart(), memart(), cac_cert()])
+        assert resp.status_code == 201
+        verdict = client.get(
+            f"/api/v1/onboarding/kyb/{resp.json()['applicationId']}/verification").json()
+        assert len(verdict["documents"]) == 3
+        assert all(d is not None and d.get("verdict") for d in verdict["documents"])
+        assert verdict["documents_total"] == 3
+
 
 class TestUtilityBill:
     def test_recent_bill_verified(self, db):

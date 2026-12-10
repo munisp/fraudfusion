@@ -29,6 +29,7 @@ from typing import Any, Optional
 _PENALTIES = {
     "id_name_mismatch": 35,
     "id_not_verified": 15,
+    "id_registry_mismatch": 35,
     "no_id": 20,
     "no_receipt": 10,
 }
@@ -38,8 +39,43 @@ def _s(value: Any) -> str:
     return str(value or "").strip().lower()
 
 
-def analyze_seller_identity(identity: Optional[dict[str, Any]]) -> dict[str, Any]:
-    """Analyze seller ID evidence. None -> unavailable."""
+def _apply_registry_result(issues: list[dict[str, Any]],
+                           verification: Optional[dict[str, Any]]) -> None:
+    """Round 33 (W3): fold a live registry verification into the lane.
+
+    verification: the result of identity_adapters.verify_seller_id() —
+    verified clears the id_not_verified concern; mismatch is a hard
+    finding; unsupported/unavailable keeps the manual-verification penalty
+    WITH the reason surfaced.
+    """
+    if not verification:
+        return
+    status = verification.get("status")
+    if status == "verified":
+        return  # registry-confirmed: nothing to add
+    if status == "mismatch":
+        issues.append({"code": "id_registry_mismatch",
+                       "detail": f"registry check FAILED "
+                                 f"({verification.get('adapter')}): the ID "
+                                 "does not match the registry record — "
+                                 "strong indicator of identity fraud",
+                       "penalty": _PENALTIES["id_registry_mismatch"]})
+    else:  # unsupported / unavailable
+        issues.append({"code": "id_not_verified",
+                       "detail": f"ID not registry-verified: "
+                                 f"{verification.get('reason', status)}",
+                       "penalty": _PENALTIES["id_not_verified"]})
+
+
+def analyze_seller_identity(identity: Optional[dict[str, Any]],
+                            verification: Optional[dict[str, Any]] = None,
+                            ) -> dict[str, Any]:
+    """Analyze seller ID evidence. None -> unavailable.
+
+    verification (Round 33, W3): live registry result from
+    identity_adapters.verify_seller_id(); takes precedence over the
+    caller-fed id_verified boolean.
+    """
     if identity is None:
         return {"status": "unavailable",
                 "reason": "no seller ID evidence supplied — the person "
@@ -60,10 +96,11 @@ def analyze_seller_identity(identity: Optional[dict[str, Any]]) -> dict[str, Any
         issue("id_name_mismatch",
               f"ID shows '{id_name}' but the title holder is '{holder}' — "
               "the person selling is not the person on the title")
-    if identity.get("id_verified") is False:
+    if identity.get("id_verified") is False and not verification:
         issue("id_not_verified",
               "ID presented but not verified against the issuer (NIN/BVN/"
               "passport registry)")
+    _apply_registry_result(issues, verification)
     if not id_name:
         issue("no_id", "no seller ID supplied")
     if identity.get("receipt_provided") is False:
@@ -72,7 +109,15 @@ def analyze_seller_identity(identity: Optional[dict[str, Any]]) -> dict[str, Any
               "own acquisition is undocumented")
 
     penalty = min(sum(i["penalty"] for i in issues), 50)
-    return {"status": "verified" if not issues else "defective",
-            "id_type": identity.get("id_type"),
-            "issues": issues,
-            "score_penalty": penalty}
+    out: dict[str, Any] = {"status": "verified" if not issues else "defective",
+                           "id_type": identity.get("id_type"),
+                           "issues": issues,
+                           "score_penalty": penalty}
+    if verification:
+        out["registry_verification"] = {
+            "status": verification.get("status"),
+            "adapter": verification.get("adapter"),
+            "source": verification.get("source"),
+            "registry_reference": verification.get("registry_reference"),
+        }
+    return out

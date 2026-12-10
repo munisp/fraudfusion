@@ -254,6 +254,33 @@ def create_app() -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=500, detail=f"Verification failed: {exc}")
 
+    @app.post("/api/v1/verifications/{verification_id}/field-report", response_model=dict)
+    async def submit_field_report(
+        verification_id: str,
+        report: dict,
+        user_id: str = Depends(get_current_user),
+    ):
+        """W12: attach a site-inspection field report (mobile capture) to a
+        verification. Runs the field_report analyzer immediately and returns
+        the analysis — 'Not checked' inputs surface as unavailable coverage,
+        never as assumed-clean."""
+        from api import field_report as field_mod
+        from api import state_profiles
+
+        status = await asyncio.to_thread(workflow.get_status, verification_id)
+        if status is None:
+            raise HTTPException(status_code=404, detail="Verification not found")
+
+        state = str(report.get("state") or "lagos")
+        profile, _warning = state_profiles.get_profile(state)
+        analysis = field_mod.analyze_field_report(
+            report, aliases=profile.fraud_vocabulary)
+        return {
+            "verification_id": verification_id,
+            "field_report_analysis": analysis,
+            "recorded_by": user_id,
+        }
+
     @app.get("/api/v1/status/{verification_id}", response_model=VerificationStatusResponse)
     async def get_verification_status(
         verification_id: str, user_id: str = Depends(get_current_user)
