@@ -98,7 +98,7 @@ class TestAgentGeoEnrich:
     """Service-side computation of distance_from_registered_km (R26)."""
 
     def test_embedded_enrichment_fires_off_location(self, fresh_store):
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer test-guard-token"})
         r = client.post("/api/v1/signals/agent", json={
             "subject_id": "agent-1",
             "payload": {"baseline_tx_per_day": 10,
@@ -121,7 +121,7 @@ class TestAgentGeoEnrich:
         assert note is None
 
     def test_unknown_place_honest_skip(self, fresh_store):
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer test-guard-token"})
         r = client.post("/api/v1/signals/agent", json={
             "subject_id": "agent-2",
             "payload": {"baseline_tx_per_day": 10,
@@ -199,7 +199,7 @@ class TestMlEnrich:
         ml_enrich.reset_ml_cache_for_tests()
 
     def test_gnn_score_attached_and_fires_factor(self, fresh_store, scores_csv):
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer test-guard-token"})
         r = client.post("/api/v1/signals/app_scam", json={
             "subject_id": "victim-1",
             "payload": {"payee_is_new": True, "payee": "acct-mule-1",
@@ -361,7 +361,7 @@ class TestSubsidy:
 
 class TestApi:
     def test_evaluate_and_audit_chain(self, fresh_store):
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer test-guard-token"})
         r = client.post("/api/v1/signals/app_scam", json={
             "subject_id": "acct-1",
             "payload": {"payee_is_new": True, "payee_age_hours": 0.1,
@@ -381,7 +381,7 @@ class TestApi:
         assert chain["valid"] is True and chain["entries"] == 2
 
     def test_history_feeds_detector(self, fresh_store):
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer test-guard-token"})
         for i in range(6):
             client.post("/api/v1/signals/events", json={
                 "kind": "mule", "subject_id": "acct-9",
@@ -393,12 +393,12 @@ class TestApi:
         assert "fan_in" in codes
 
     def test_unknown_detector_404(self, fresh_store):
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer test-guard-token"})
         assert client.post("/api/v1/signals/nope", json={
             "subject_id": "x", "payload": {}}).status_code == 404
 
     def test_chain_detects_tamper(self, fresh_store):
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer test-guard-token"})
         client.post("/api/v1/signals/app_scam", json={
             "subject_id": "a", "payload": {"payee_is_new": True,
                                            "payee_age_hours": 0.5,
@@ -410,14 +410,14 @@ class TestApi:
         assert chain["valid"] is False
 
     def test_health(self, fresh_store):
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer test-guard-token"})
         body = client.get("/health").json()
         assert body["store"] == "ok" and len(body["detectors"]) == 21
 
     def test_mule_self_enriches_sender_risk(self, fresh_store):
         """Service-side enrichment: senders with stored high-score evals get
         counterparty_risk annotated automatically — no caller annotation."""
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer test-guard-token"})
         # three senders each have a stored high mule score
         for s in ("s0", "s1", "s2"):
             client.post("/api/v1/signals/mule", json={

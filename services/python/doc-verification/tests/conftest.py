@@ -95,4 +95,5 @@ _sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                  "..", "..", "integration"))
 from embedded_pg import fresh_database  # noqa: E402
 
+os.environ["DOC_INTEL_API_TOKEN"] = "test-guard-token"
 os.environ["DATABASE_URL"] = fresh_database("docintelenv")

@@ -36,6 +36,12 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
 
 app = FastAPI(title="FraudFusion Fraud Signals", version="1.0.0")
 
+# Defense-in-depth (Round 34, R7): in-code bearer guard on /api/v1/* in
+# addition to the APISIX gateway's jwt-auth. Fail-closed when unconfigured.
+from auth_guard import BearerTokenMiddleware  # noqa: E402
+
+app.add_middleware(BearerTokenMiddleware)
+
 # Mesh integration (fail-closed, advisory only)
 _INTEGRATION_PATH = os.environ.get(
     "INTEGRATION_PATH",

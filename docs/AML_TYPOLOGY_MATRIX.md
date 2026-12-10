@@ -19,7 +19,7 @@ that the code does not deliver.
 | Typology (NFIU/EFCC language) | Detection | Deterministic or ML | Test evidence | Status |
 |---|---|---|---|---|
 | **Structuring / smurfing** — repeated transfers just under the CTR threshold whose aggregate exceeds it | `handlers/structuring.go` — 24h window, ≥3 transactions in [0.7×, 1×) of threshold, aggregate ≥ 2× threshold → score 75, analyst-review signal | **Deterministic** (Round 33) | 9 table tests in `structuring_test.go` | Covered |
-| **Threshold-avoidance variants** (round-amount splitting across counterparties) | Grouping key is account+counterparty; cross-counterparty fan-out is a **partial** gap — flagged below | Partial | — | Partial — cross-counterparty aggregation is the W17 follow-up for the events consumer |
+| **Threshold-avoidance variants** (round-amount splitting across counterparties) | `DetectStructuringFanOut` (Round 34) — same band/window/aggregate logic grouped by account only; multi-counterparty spread raises the score to 80 | **Deterministic** | `structuring_test.go` fan-out tests | Covered |
 | **Rapid movement / velocity** — funds in and out within minutes, pass-through accounts | ML scoring path (`mlclient`) consumes transaction velocity features from fraud-signals | ML-assisted | `mlclient` tests green | ML-assisted — a deterministic velocity rule is a candidate for the next wave |
 | **Layering through property** — real-estate purchase used to place illicit funds | Land vertical: deal gate blocks payment without verified search + charting; seller-identity registry verification (W3) ties the payee to NIN/BVN | **Deterministic** (land vertical) | land-verification-service tests (225+) | Covered in the land vertical |
 | **Identity fraud / false KYC** | kyc-api BVN/NIN registry adapters (fail-closed, live-capable) + doc-verification liveness and forgery signals | Deterministic + ML | kyc-api + doc-verification suites | Covered |
@@ -30,11 +30,8 @@ that the code does not deliver.
 
 ## Honest gaps and next candidates
 
-1. **Cross-counterparty structuring fan-out** — the deterministic rule groups
-   by account+counterparty. An account splitting ₦9.9M across five different
-   counterparties in one day evades the rule. The events consumer (W5) is the
-   right place to aggregate per-account across counterparties; tracked as the
-   W17 residual.
+1. ~~Cross-counterparty structuring fan-out~~ — **closed in Round 34**
+   (`DetectStructuringFanOut`, score 80 on multi-counterparty spread).
 2. **Deterministic velocity rule** — today velocity is an ML feature only.
    A simple in/out ratio rule would give examiners an explainable second leg.
 3. **Default PEP ruleset** — screening exists; the risk uplift is tenant

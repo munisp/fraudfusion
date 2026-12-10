@@ -587,7 +587,10 @@ def document_types() -> dict[str, Any]:
 
 
 def create_app() -> FastAPI:
+    from auth_guard import BearerTokenMiddleware  # Round 34, R7
+
     app = FastAPI(title="FraudFusion Document Intelligence Engine",
                   version="2.0.0")
+    app.add_middleware(BearerTokenMiddleware)
     app.include_router(router)
     return app

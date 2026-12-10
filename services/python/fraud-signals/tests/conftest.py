@@ -9,6 +9,8 @@ from embedded_pg import fresh_database  # noqa: E402
 # Postgres-only: point the service at a real embedded PostgreSQL database
 # BEFORE importing store/main (they read DATABASE_URL at import time).
 os.environ["DATABASE_URL"] = fresh_database("fraudsignals")
+# In-code bearer guard (R7): endpoint tests authenticate with this token.
+os.environ["FRAUD_SIGNALS_API_TOKEN"] = "test-guard-token"
 
 import pytest  # noqa: E402
 

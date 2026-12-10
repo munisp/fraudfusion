@@ -138,3 +138,73 @@ func TestDetectStructuringEmpty(t *testing.T) {
 		t.Errorf("empty slice must not suspect, got %+v", res)
 	}
 }
+
+func TestDetectStructuringFanOut(t *testing.T) {
+	base := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	cfg := DefaultStructuringConfig()
+	txn := func(cp string, amount float64, at time.Time) TxnView {
+		return TxnView{AccountID: "A", Counterparty: cp, Currency: "NGN",
+			Amount: amount, Timestamp: at}
+	}
+
+	t.Run("fan-out across 4 counterparties is caught", func(t *testing.T) {
+		txns := []TxnView{
+			txn("CP-1", 9_900_000, base.Add(-8*time.Hour)),
+			txn("CP-2", 9_500_000, base.Add(-6*time.Hour)),
+			txn("CP-3", 9_000_000, base.Add(-4*time.Hour)),
+			txn("CP-4", 8_500_000, base),
+		}
+		// Base rule sees at most 1 per counterparty — not suspected there.
+		for _, cp := range []string{"CP-1", "CP-2", "CP-3", "CP-4"} {
+			single := []TxnView{}
+			for _, x := range txns {
+				if x.Counterparty == cp {
+					single = append(single, x)
+				}
+			}
+			if DetectStructuring(single, cfg).Suspected {
+				t.Fatalf("base rule should NOT suspect single-counterparty slice for %s", cp)
+			}
+		}
+		res := DetectStructuringFanOut(txns, cfg)
+		if !res.Suspected || res.Score != 80 {
+			t.Errorf("fan-out must suspect with score 80, got %+v", res)
+		}
+		if res.Transactions != 4 {
+			t.Errorf("transactions = %d, want 4", res.Transactions)
+		}
+	})
+
+	t.Run("single counterparty defers to base rule", func(t *testing.T) {
+		txns := []TxnView{
+			txn("CP-1", 9_000_000, base.Add(-4*time.Hour)),
+			txn("CP-1", 9_000_000, base.Add(-2*time.Hour)),
+			txn("CP-1", 9_000_000, base),
+		}
+		res := DetectStructuringFanOut(txns, cfg)
+		if res.Suspected {
+			t.Errorf("single-counterparty flow must defer, got %+v", res)
+		}
+	})
+
+	t.Run("aggregate under multiple not suspected", func(t *testing.T) {
+		txns := []TxnView{
+			txn("CP-1", 7_500_000, base.Add(-3*time.Hour)),
+			txn("CP-2", 7_500_000, base),
+		}
+		if res := DetectStructuringFanOut(txns, cfg); res.Suspected {
+			t.Errorf("15M aggregate across 2 must not suspect, got %+v", res)
+		}
+	})
+
+	t.Run("empty and non-NGN inert", func(t *testing.T) {
+		if res := DetectStructuringFanOut(nil, cfg); res.Suspected {
+			t.Errorf("nil must not suspect, got %+v", res)
+		}
+		usd := []TxnView{{AccountID: "A", Counterparty: "CP-1", Currency: "USD",
+			Amount: 9000, Timestamp: base}}
+		if res := DetectStructuringFanOut(usd, cfg); res.Suspected {
+			t.Errorf("USD must not suspect, got %+v", res)
+		}
+	})
+}

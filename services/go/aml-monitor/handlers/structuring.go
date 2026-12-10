@@ -115,3 +115,68 @@ func DetectStructuring(txns []TxnView, cfg StructuringConfig) StructuringResult 
 		"aggregate exceeds it — classic structuring; analyst review for STR"
 	return res
 }
+
+// DetectStructuringFanOut is the cross-counterparty variant (Round 34, R6,
+// closing the W17 residual): the base rule groups account+counterparty, so
+// an account splitting just-under-threshold transfers across MANY different
+// counterparties in one day evaded it. This function groups by ACCOUNT
+// ONLY — same band, same window, same aggregate logic — and additionally
+// reports the counterparty spread, which is itself the smoking gun.
+func DetectStructuringFanOut(txns []TxnView, cfg StructuringConfig) StructuringResult {
+	threshold := ctrThresholdNGN()
+	res := StructuringResult{ThresholdNGN: threshold}
+
+	var latest time.Time
+	ngn := make([]TxnView, 0, len(txns))
+	for _, t := range txns {
+		if !strings.EqualFold(strings.TrimSpace(t.Currency), "NGN") {
+			continue
+		}
+		ngn = append(ngn, t)
+		if t.Timestamp.After(latest) {
+			latest = t.Timestamp
+		}
+	}
+	if len(ngn) == 0 {
+		res.Reason = "no NGN transactions in slice"
+		return res
+	}
+	res.WindowEnd = latest
+
+	windowStart := latest.Add(-cfg.Window)
+	bandLow := cfg.BandLowFraction * threshold
+	count := 0
+	aggregate := 0.0
+	counterparties := map[string]bool{}
+	for _, t := range ngn {
+		if t.Timestamp.Before(windowStart) {
+			continue
+		}
+		if t.Amount >= bandLow && t.Amount < threshold {
+			count++
+			aggregate += t.Amount
+			counterparties[t.Counterparty] = true
+		}
+	}
+	res.Transactions = count
+	res.AggregateNGN = aggregate
+
+	if count < cfg.MinTransactions {
+		res.Reason = "fewer than the minimum in-band transactions in window"
+		return res
+	}
+	if len(counterparties) < 2 {
+		res.Reason = "single counterparty — the base structuring rule applies instead"
+		return res
+	}
+	if aggregate < cfg.AggregateMultiple*threshold {
+		res.Reason = "in-band aggregate below the structuring multiple"
+		return res
+	}
+	res.Suspected = true
+	res.Score = 80 // higher than the base rule: fan-out is deliberate evasion
+	res.Reason = "transfers just under the CTR threshold spread across " +
+		"multiple counterparties whose aggregate exceeds it — structuring " +
+		"fan-out; analyst review for STR"
+	return res
+}

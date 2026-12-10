@@ -200,7 +200,7 @@ class TestEngineBackendFactors:
                    for f in result["factors"])
 
     def test_api_still_green_with_default_backends(self, store):
-        client = TestClient(create_app())
+        client = TestClient(create_app(), headers={"Authorization": "Bearer test-guard-token"})
         r = client.post("/api/v1/documents/intelligence",
                         json={"image_base64": base64.b64encode(_img()).decode(),
                               "doc_type": "c_of_o"})

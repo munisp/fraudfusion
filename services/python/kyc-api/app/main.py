@@ -630,6 +630,16 @@ def create_app() -> FastAPI:
     from app.registry_router import create_registry_router
     app.include_router(create_registry_router())
 
+    # No-code hosted KYC links (Round 34) — scoped management endpoints plus
+    # public token-gated hosted session endpoints; atomic use-cap enforcement.
+    from app import kyc_links
+    kyc_links.register_routes(app)
+
+    # USSD / offline verification channel (Round 34) — Africa's Talking
+    # session-menu callback for agents on 2G handsets without data.
+    from app.ussd import router as ussd_router
+    app.include_router(ussd_router)
+
     @app.get("/health")
     def health() -> dict:
         return {"status": "healthy", "service": "kyc-api", "timestamp": _now()}

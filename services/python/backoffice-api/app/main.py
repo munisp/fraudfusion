@@ -24,6 +24,7 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from app import audit as audit_ledger
+from app import notarization
 from app.auth import (
     KEYCLOAK_CLIENT_ID,
     KEYCLOAK_CLIENT_SECRET,
@@ -834,6 +835,36 @@ def create_app() -> FastAPI:
     def verify_audit_chain(principal: Principal = Depends(get_principal),
                            db: Database = Depends(get_db)) -> dict:
         return audit_ledger.verify_chain(db, principal.tenant_id)
+
+    # ------------------- audit-chain notarization (Round 34) ----------------
+
+    @app.post("/api/v1/backoffice/audit/notarize")
+    def notarize_audit_chain(request: Request,
+                             principal: Principal = Depends(get_principal),
+                             db: Database = Depends(get_db)) -> dict:
+        """Anchor the current chain head to an external ledger (Round 34).
+        Fail-closed honest: with no OTS calendar configured the attempt is
+        recorded as ledger='internal' with the reason — never fabricated."""
+        require_ops(principal)
+        result = notarization.notarize(db, principal.tenant_id, principal.sub)
+        _audit(db, principal, request, event_type="audit.notarize",
+               resource_type="audit_chain", resource_id=principal.tenant_id,
+               action="notarize", severity="warning",
+               details={"ledger": result.get("ledger"),
+                        "status": result.get("status")})
+        return result
+
+    @app.get("/api/v1/backoffice/audit/anchors")
+    def list_audit_anchors(principal: Principal = Depends(get_principal),
+                           db: Database = Depends(get_db)) -> list[dict]:
+        require_ops(principal)
+        return notarization.list_anchors(db, principal.tenant_id)
+
+    @app.get("/api/v1/backoffice/audit/anchors/verify")
+    def verify_audit_anchor(principal: Principal = Depends(get_principal),
+                            db: Database = Depends(get_db)) -> dict:
+        require_ops(principal)
+        return notarization.verify_latest_anchor(db, principal.tenant_id)
 
     # --------------------------- user/session admin ------------------------
 

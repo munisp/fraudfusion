@@ -18,7 +18,7 @@ FIXTURE = os.path.join(os.path.dirname(os.path.dirname(
 
 class TestShadowMode:
     def test_shadow_eval_audited_but_event_not_recorded(self, fresh_store):
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer test-guard-token"})
         r = client.post("/api/v1/signals/shadow/app_scam", json={
             "subject_id": "acct-shadow",
             "payload": {"payee_is_new": True, "payee_age_hours": 0.2,
@@ -40,7 +40,7 @@ class TestShadowMode:
         assert events == []
 
     def test_enforce_eval_still_records_event(self, fresh_store):
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer test-guard-token"})
         client.post("/api/v1/signals/app_scam", json={
             "subject_id": "acct-enf", "payload": {"payee_is_new": True}})
         modes = [r["mode"] for r in fresh_store.query(
@@ -52,7 +52,7 @@ class TestShadowMode:
             {"s": "acct-enf"})
 
     def test_score_distribution_endpoint_separates_modes(self, fresh_store):
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer test-guard-token"})
         for sub in ("s1", "s2"):
             client.post("/api/v1/signals/shadow/mule", json={
                 "subject_id": sub, "payload": {}, "record_event": False})
@@ -63,7 +63,7 @@ class TestShadowMode:
         assert shadow["count"] == 2 and enforce["count"] == 1
 
     def test_shadow_chain_still_verifies(self, fresh_store):
-        client = TestClient(app)
+        client = TestClient(app, headers={"Authorization": "Bearer test-guard-token"})
         client.post("/api/v1/signals/shadow/agent", json={
             "subject_id": "a1", "payload": {}})
         client.post("/api/v1/signals/agent", json={

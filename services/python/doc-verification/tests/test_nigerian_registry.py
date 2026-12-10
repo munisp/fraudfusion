@@ -120,7 +120,7 @@ def store(tmp_path):
 
 @pytest.fixture()
 def client(store):
-    return TestClient(create_app())
+    return TestClient(create_app(), headers={"Authorization": "Bearer test-guard-token"})
 
 
 class TestEngineRegistryIntegration:
