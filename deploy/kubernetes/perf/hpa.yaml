@@ -65,9 +65,13 @@ spec:
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
-  name: ledger-command
+  name: ledger-control-service
+  namespace: fraudfusion-financial
 spec:
-  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: ledger-command }
+  # Round 36 drift fix: this HPA previously targeted "ledger-command", which
+  # has no base Deployment manifest — the ledger service ships as
+  # ledger-control-service (deploy/kubernetes/ledger-control-service.yaml).
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: ledger-control-service }
   minReplicas: 2
   maxReplicas: 8
   metrics:

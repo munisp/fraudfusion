@@ -96,12 +96,14 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: ledger-command
+  # Round 36 drift fix: was "ledger-command" (no base Deployment); the
+  # ledger service ships as ledger-control-service.
+  name: ledger-control-service
 spec:
   template:
     spec:
       containers:
-        - name: ledger-command
+        - name: ledger-control-service
           env:
             - name: DB_MAX_CONNS
               value: "20"

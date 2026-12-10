@@ -1,0 +1,228 @@
+# Cilium network policies — FraudFusion (Round 36).
+#
+# eBPF-enforced microsegmentation, sidecar-free. Posture: DEFAULT-DENY in
+# the fraudfusion-services namespace; every flow below is an explicit,
+# reviewed exception. CiliumNetworkPolicy (not stock NetworkPolicy) is used
+# for L7/DNS-aware egress — a service may reach a NAMED external endpoint
+# (FQDN), never "the internet".
+#
+# Prerequisites: Cilium CNI (>=1.15) with Hubble enabled. Apply order:
+# namespaces exist -> these policies -> services. Deny-by-default means a
+# missing allow breaks loudly in Hubble (`hubble observe --verdict DROPPED`),
+# which is the intended failure mode.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: default-deny-all
+  namespace: fraudfusion-services
+spec:
+  description: >-
+    Baseline: nothing in this namespace talks to anything unless a policy
+    below allows it. Pod selector {} = every pod.
+  endpointSelector: {}
+  ingress:
+    - {}
+  egress:
+    - {}
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: allow-dns
+  namespace: fraudfusion-services
+spec:
+  description: Cluster DNS for service discovery (all pods).
+  endpointSelector: {}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - { port: "53", protocol: UDP }
+            - { port: "53", protocol: TCP }
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: kyc-api
+  namespace: fraudfusion-services
+spec:
+  description: >-
+    Identity edge. Ingress only from the APISIX gateway namespace (and
+    in-cluster monitoring). Egress only to its data/auth/event dependencies
+    plus DNS.
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: kyc-api
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-gateway
+            k8s:app.kubernetes.io/name: apisix
+      toPorts:
+        - ports:
+            - { port: "8086", protocol: TCP }
+  egress:
+    # Postgres
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-data
+      toPorts:
+        - ports:
+            - { port: "5432", protocol: TCP }
+    # Redis (token cache, idempotency)
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-data
+            k8s:app.kubernetes.io/name: redis
+      toPorts:
+        - ports:
+            - { port: "6379", protocol: TCP }
+    # Keycloak token introspection
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-identity
+            k8s:app.kubernetes.io/name: keycloak
+      toPorts:
+        - ports:
+            - { port: "8080", protocol: TCP }
+    # Kafka (verification events)
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-events
+      toPorts:
+        - ports:
+            - { port: "9092", protocol: TCP }
+    # External identity registries — FQDN-pinned only (L7-aware).
+    # A compromised pod cannot exfiltrate anywhere else.
+    - toFQDNs:
+        - matchName: api.nibss-plc.com.ng
+        - matchName: api.nimc.gov.ng
+        - matchName: publicsearch.cac.gov.ng
+      toPorts:
+        - ports:
+            - { port: "443", protocol: TCP }
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aml-monitor
+  namespace: fraudfusion-services
+spec:
+  description: AML monitor — internal consumers only; no external egress.
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: aml-monitor
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-gateway
+            k8s:app.kubernetes.io/name: apisix
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-services
+      toPorts:
+        - ports:
+            - { port: "8081", protocol: TCP }
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-data
+      toPorts:
+        - ports:
+            - { port: "5432", protocol: TCP }
+            - { port: "6379", protocol: TCP }
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-events
+      toPorts:
+        - ports:
+            - { port: "9092", protocol: TCP }
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: onboarding-service
+  namespace: fraudfusion-services
+spec:
+  description: Onboarding — gateway ingress; data + identity egress only.
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: onboarding-service
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-gateway
+            k8s:app.kubernetes.io/name: apisix
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-data
+      toPorts:
+        - ports:
+            - { port: "5432", protocol: TCP }
+            - { port: "6379", protocol: TCP }
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-identity
+      toPorts:
+        - ports:
+            - { port: "8080", protocol: TCP }
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: prometheus-scrape
+  namespace: fraudfusion-services
+spec:
+  description: >-
+    Observability ingress: Prometheus may scrape /metrics on every pod;
+    nothing else in the cluster may. Hubble still sees the flows.
+  endpointSelector: {}
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: monitoring
+            k8s:app.kubernetes.io/name: prometheus
+      toPorts:
+        - ports:
+            - { port: "8080", protocol: TCP }
+            - { port: "8081", protocol: TCP }
+            - { port: "8086", protocol: TCP }
+            - { port: "9090", protocol: TCP }
+          rules:
+            http:
+              - method: GET
+                path: /metrics
+---
+# Ledger namespace — the money path gets the strictest policy of all.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: ledger-isolation
+  namespace: fraudfusion-financial
+spec:
+  description: >-
+    Default-deny the financial namespace, then allow ONLY: the ledger
+    service itself, the orchestrator (settlement runtime), and Postgres.
+    Nothing else in the platform can even open a socket to the ledger —
+    this is the kernel-enforced complement to the app-level dual control.
+  endpointSelector: {}
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-financial
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-services
+            k8s:app.kubernetes.io/name: orchestrator
+      toPorts:
+        - ports:
+            - { port: "8080", protocol: TCP }
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: fraudfusion-data
+      toPorts:
+        - ports:
+            - { port: "5432", protocol: TCP }

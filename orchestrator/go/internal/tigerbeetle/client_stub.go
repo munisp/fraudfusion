@@ -50,6 +50,16 @@ func (c *Client) CreateTransfer(ctx context.Context, id, debitAccountID, creditA
 	return ErrUnavailable
 }
 
+// CreateLinkedTransfers validates the legs (so callers catch malformed
+// requests identically in both builds) then fails honestly with
+// ErrUnavailable: the atomic commit requires the native client.
+func (c *Client) CreateLinkedTransfers(ctx context.Context, legs []LinkedLeg, ledger uint32) error {
+	if err := validateLinkedLegs(legs); err != nil {
+		return err
+	}
+	return ErrUnavailable
+}
+
 // Health reports the stubbed (unavailable) state honestly.
 func (c *Client) Health(ctx context.Context) error { return ErrUnavailable }
 

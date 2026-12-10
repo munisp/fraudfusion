@@ -182,7 +182,24 @@ func (s *service) postReversal(ctx context.Context, principal principal, targetI
 	if err != nil {
 		return journalResponse{}, err
 	}
+	commandHash := commandHashFor("reversal:" + targetID)
 	if status != "posted" || journalType == "reversal" {
+		// The target is already reversed (or is itself a reversal). Before
+		// rejecting, honor idempotency: if THIS caller already performed this
+		// exact reversal (same key + same target hash), replay the original
+		// result instead of erroring — a retry after a timeout must not look
+		// like a state-machine violation.
+		var existingID, existingHash string
+		lookupErr := tx.QueryRow(ctx, `SELECT id::text, command_sha256 FROM ledger_journals WHERE tenant_id=$1 AND idempotency_key=$2`, principal.TenantID, idempotencyKey).Scan(&existingID, &existingHash)
+		if lookupErr == nil {
+			if existingHash != commandHash {
+				return journalResponse{}, errIdempotencyConflict
+			}
+			if err = tx.Commit(ctx); err != nil {
+				return journalResponse{}, err
+			}
+			return journalResponse{JournalID: existingID, Created: false, Status: "posted"}, nil
+		}
 		return journalResponse{}, errJournalNotReversible
 	}
 
@@ -192,11 +209,10 @@ func (s *service) postReversal(ctx context.Context, principal principal, targetI
 	if err != nil {
 		return journalResponse{}, err
 	}
-	commandHash := commandHashFor("reversal:" + targetID)
 	var insertedID string
 	err = tx.QueryRow(ctx, `INSERT INTO ledger_journals (id, tenant_id, idempotency_key, command_sha256, journal_type, actor_id, external_reference, currency, fx_rate, fx_quote_id, reverses_journal_id)
-		SELECT $1::uuid, $2, $3, $4, 'reversal', $5, j.external_reference, j.currency, j.fx_rate, j.fx_quote_id, j.id
-		FROM ledger_journals j WHERE j.tenant_id=$2 AND j.id=$6::uuid
+		SELECT $1::uuid, $2::varchar, $3::varchar, $4::varchar, 'reversal', $5::varchar, j.external_reference, j.currency, j.fx_rate, j.fx_quote_id, j.id
+		FROM ledger_journals j WHERE j.tenant_id=$2::varchar AND j.id=$6::uuid
 		ON CONFLICT (tenant_id, idempotency_key) DO NOTHING RETURNING id::text`,
 		reversalID, principal.TenantID, idempotencyKey, commandHash, principal.ActorID, targetID).Scan(&insertedID)
 	if errors.Is(err, pgx.ErrNoRows) {

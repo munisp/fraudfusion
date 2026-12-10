@@ -1,0 +1,123 @@
+# HorizontalPodAutoscalers for the identity/onboarding edge (Round 36).
+#
+# These services carry the national-scale interactive traffic: every citizen
+# verification, every KYB submission, every staff action. Scaling policy:
+# scale UP fast (burst tolerance for enrollment campaigns, deadline days),
+# scale DOWN gradually (stabilization window avoids replica flapping when a
+# burst ends — "scale up and down per demand" without thrash).
+#
+# PREREQUISITE: every scaleTarget deployment MUST set resources.requests.cpu
+# — CPU-utilization HPAs are computed against requests; without them the HPA
+# is inert. scripts/check_autoscaling_readiness.py enforces the pairing.
+#
+# HONEST SCOPE: doc-verification, webhook-service, and backoffice-api are
+# NOT in this file — they have no Kubernetes Deployment manifests yet (they
+# run via docker-compose; scale them with `docker compose up --scale`).
+# Their HPAs land with their Deployment manifests, not before.
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: kyc-api
+  namespace: fraudfusion-services
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: kyc-api }
+  minReplicas: 3
+  maxReplicas: 20  # national enrollment bursts
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 65 } }
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100        # double at most every 30s during a burst
+          periodSeconds: 30
+        - type: Pods
+          value: 4
+          periodSeconds: 30
+      selectPolicy: Max
+    scaleDown:
+      stabilizationWindowSeconds: 300  # 5 min of calm before draining
+      policies:
+        - type: Pods
+          value: 2
+          periodSeconds: 60
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: onboarding-service
+  namespace: fraudfusion-services
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: onboarding-service }
+  minReplicas: 2
+  maxReplicas: 12
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 65 } }
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 30
+      selectPolicy: Max
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+        - type: Pods
+          value: 1
+          periodSeconds: 60
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: billing-service
+  namespace: fraudfusion-services
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: billing-service }
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 60 } }
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: intel-service
+  namespace: fraudfusion-services
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: intel-service }
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 65 } }
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: land-verification-service
+  namespace: fraudfusion-services
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: land-verification-service
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 70 } }
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300

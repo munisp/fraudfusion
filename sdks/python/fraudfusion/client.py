@@ -384,6 +384,54 @@ class FraudFusionClient:
                              f"/api/v1/onboarding/kyb/{application_id}/verification")
 
     # ------------------------------------------------------------------
+    # No-code KYC links (kyc-api, Round 34)
+    # ------------------------------------------------------------------
+    def kyc_link_create(
+        self,
+        *,
+        level: str = "basic",
+        label: str = "",
+        max_uses: int = 1,
+        ttl_hours: int = 72,
+        idempotency_key: Union[str, bool, None] = None,
+    ) -> dict[str, Any]:
+        """POST /api/v1/kyc/links — create a hosted KYC link.
+
+        The raw ``token`` is returned **once** in this response; only its
+        SHA-256 is stored server-side. Share ``hosted_url`` with the
+        customer — the token is the credential.
+        """
+        payload = {"level": level, "label": label,
+                   "max_uses": max_uses, "ttl_hours": ttl_hours}
+        return self._request("POST", "/api/v1/kyc/links",
+                             json_body=payload, idempotency_key=idempotency_key)
+
+    def kyc_link_list(self) -> Any:
+        """GET /api/v1/kyc/links — the caller tenant's links (tokens are
+        never re-exposed)."""
+        return self._request("GET", "/api/v1/kyc/links")
+
+    def kyc_link_revoke(self, link_id: str) -> dict[str, Any]:
+        """POST /api/v1/kyc/links/{link_id}/revoke — 404 for links owned by
+        another tenant."""
+        return self._request("POST", f"/api/v1/kyc/links/{link_id}/revoke")
+
+    @staticmethod
+    def kyc_link_resolve(base_url: str, token: str, *,
+                         timeout: float = 10.0,
+                         transport: Any = None) -> dict[str, Any]:
+        """GET /api/v1/kyc/link-session/{token} — public hosted-flow resolve
+        (no API key; the token is the credential). Static because the
+        customer's browser/agent has no client credentials."""
+        import httpx  # local import: keeps the module import light
+
+        with httpx.Client(transport=transport, timeout=timeout) as client:
+            resp = client.get(
+                f"{base_url.rstrip('/')}/api/v1/kyc/link-session/{token}")
+        resp.raise_for_status()
+        return resp.json()
+
+    # ------------------------------------------------------------------
     # Intelligence (intel-service)
     # ------------------------------------------------------------------
     def intel_national_summary(self) -> dict[str, Any]:

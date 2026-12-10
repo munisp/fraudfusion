@@ -1,0 +1,54 @@
+# PodDisruptionBudgets for the identity/onboarding edge (Round 36).
+# Autoscaling handles demand; PDBs handle the OTHER availability threat —
+# voluntary disruptions (node drains, cluster upgrades). minAvailable 1
+# guarantees the national identity edge never drops to zero during
+# maintenance while HPAs hold the replicas up.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: kyc-api
+  namespace: fraudfusion-services
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: kyc-api }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: onboarding-service
+  namespace: fraudfusion-services
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: onboarding-service }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: billing-service
+  namespace: fraudfusion-services
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: billing-service }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: intel-service
+  namespace: fraudfusion-services
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: intel-service }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: land-verification-service
+  namespace: fraudfusion-services
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: land-verification-service }
