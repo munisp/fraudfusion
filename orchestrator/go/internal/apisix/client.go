@@ -28,6 +28,22 @@ type Route struct {
 	URI         string
 	Methods     []string
 	UpstreamURL string
+	// Plugins carries the APISIX plugin config for the route (key-auth,
+	// limit-req, request-validation, ...). Nil means no plugins.
+	Plugins map[string]interface{}
+}
+
+// Consumer is an API consumer (partner/TPP) with credential plugins —
+// the Cashfree pattern: per-consumer key-auth, IP restriction and rate
+// limits synced from the platform's own API-key store.
+type Consumer struct {
+	Username string
+	Plugins  map[string]interface{}
+}
+
+// routeView is the live route shape returned by the Admin API.
+type routeView struct {
+	ID string `json:"id"`
 }
 
 func NewClient(adminURL, apiKey string) (*Client, error) {
@@ -62,6 +78,9 @@ func (c *Client) CreateRoute(ctx context.Context, route Route) error {
 			"nodes": map[string]int{upstream.Host: 1},
 		},
 	}
+	if len(route.Plugins) > 0 {
+		payload["plugins"] = route.Plugins
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("encode APISIX route: %w", err)
@@ -90,6 +109,83 @@ func (c *Client) CreateRoute(ctx context.Context, route Route) error {
 		}
 		return nil
 	})
+}
+
+// CreateConsumer creates or replaces an APISIX consumer via
+// PUT /apisix/admin/consumers/{username}. The username is the credential
+// identity; plugins hold key-auth / limit-count / ip-restriction config.
+func (c *Client) CreateConsumer(ctx context.Context, consumer Consumer) error {
+	if consumer.Username == "" {
+		return fmt.Errorf("consumer username is required")
+	}
+	if len(consumer.Plugins) == 0 {
+		return fmt.Errorf("consumer must carry at least one credential plugin")
+	}
+	payload := map[string]interface{}{
+		"username": consumer.Username,
+		"plugins":  consumer.Plugins,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("encode APISIX consumer: %w", err)
+	}
+	endpoint := fmt.Sprintf("%s/apisix/admin/consumers/%s", c.adminURL,
+		url.PathEscape(consumer.Username))
+	return backoff.Do(ctx, backoff.Default(), func() error {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPut, endpoint,
+			bytes.NewReader(body))
+		if err != nil {
+			return fmt.Errorf("create APISIX consumer request: %w", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-API-KEY", c.apiKey)
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return fmt.Errorf("call APISIX Admin API: %w", err)
+		}
+		defer resp.Body.Close()
+		responseBody, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if err != nil {
+			return fmt.Errorf("read APISIX consumer response: %w", err)
+		}
+		if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
+			return fmt.Errorf("APISIX consumer upsert returned status %d: %s",
+				resp.StatusCode, strings.TrimSpace(string(responseBody)))
+		}
+		return nil
+	})
+}
+
+// ListRouteIDs returns the IDs of all routes currently live on the gateway —
+// used by the declarative sync to compute drift.
+func (c *Client) ListRouteIDs(ctx context.Context) ([]string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		c.adminURL+"/apisix/admin/routes?page_size=1000", nil)
+	if err != nil {
+		return nil, fmt.Errorf("create APISIX list request: %w", err)
+	}
+	req.Header.Set("X-API-KEY", c.apiKey)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("call APISIX Admin API: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("APISIX route list returned status %d", resp.StatusCode)
+	}
+	var page struct {
+		List []struct {
+			Value routeView `json:"value"`
+		} `json:"list"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&page); err != nil {
+		return nil, fmt.Errorf("decode APISIX route list: %w", err)
+	}
+	ids := make([]string, 0, len(page.List))
+	for _, item := range page.List {
+		ids = append(ids, item.Value.ID)
+	}
+	return ids, nil
 }
 
 // Health performs a real authenticated read against the Admin API so /health
