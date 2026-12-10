@@ -41,6 +41,8 @@ WEIGHTS: dict[str, int] = {
     "payment_terms": 0,  # penalty supplied by payment_terms.analyze (0-60)
     "seller_identity": 0,  # penalty supplied by seller_identity (0-50)
     "red_flags": 0,  # penalty supplied by red_flags.analyze (0-60)
+    # Round 32 (state profiles)
+    "ground_rent": 0,  # penalty supplied by ground_rent.analyze (0-50, FCT)
 }
 
 BANDS = ((50, "high_risk"), (20, "caution"), (0, "clear"))

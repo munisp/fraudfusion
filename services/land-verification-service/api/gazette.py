@@ -34,12 +34,23 @@ _OVERLAY_TYPES = {"acquisition", "road", "canal", "committed_scheme", "railway",
 def excision_coverage(
     parcel_beacons: Any,
     gazette_record: Optional[dict[str, Any]],
+    excision_applicable: bool = True,
 ) -> dict[str, Any]:
     """Verify the gazetted excision polygon contains the parcel polygon.
 
     gazette_record: {"gazette_ref", "gazette_date", "polygon" (beacon text
     or JSON [[lat, lon], ...]), "locality"}.
+
+    excision_applicable (Round 32): False in states with no excision
+    concept (e.g. the FCT, where all land is federal). The lane then
+    reports not_applicable instead of penalizing a concept the state
+    does not have.
     """
+    if not excision_applicable:
+        return {"status": "not_applicable",
+                "reason": "excision is not a title concept in this state — "
+                          "all land is administered by the state/federal "
+                          "authority"}
     parcel = geospatial.parse_beacons(parcel_beacons)
     if len(parcel) < 3:
         return {"status": "unavailable",

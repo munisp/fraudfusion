@@ -1164,14 +1164,22 @@ class LagosTitleCheckInput(BaseModel):
     seller_identity: Optional[dict[str, Any]] = None
     red_flags: Optional[dict[str, Any]] = None
     assessment_date: Optional[str] = None
+    # Round 32 (state profiles)
+    state: str = "lagos"
+    ground_rent: Optional[dict[str, Any]] = None
 
 
 @router.post("/api/v1/lagos/title-check")
 def lagos_title_check(payload: LagosTitleCheckInput) -> dict[str, Any]:
     from api import (deal_gate, encumbrances, estate_pack, field_report,
-                     gazette, payment_terms, perfection_costs,
+                     gazette, ground_rent, payment_terms, perfection_costs,
                      price_benchmarks, red_flags, seller_identity,
-                     survey_plan, title_ladder)
+                     state_profiles, survey_plan, title_ladder)
+
+    # Round 32: resolve the state profile first — every lane parameterizes
+    # itself from it (consent authority, tariffs, excision applicability,
+    # benchmark dataset, fraud vocabulary, ground-rent lane).
+    profile, profile_warning = state_profiles.get_profile(payload.state)
 
     factors: list[dict[str, Any]] = []
 
@@ -1181,17 +1189,30 @@ def lagos_title_check(payload: LagosTitleCheckInput) -> dict[str, Any]:
             f["penalty"] = penalty
         factors.append(f)
 
-    signals: dict[str, Any] = {}
+    signals: dict[str, Any] = {"state_profile": {
+        "code": profile.code, "name": profile.name,
+        "consent_authority": profile.consent_authority,
+        "registry_name": profile.registry_name,
+        "survey_authority": profile.survey_authority,
+        "search_fee_ngn": profile.search_fee_ngn,
+        "excision_applicable": profile.excision_applicable,
+        "ground_rent_lane": profile.ground_rent_lane,
+        "digitization": profile.digitization,
+        **({"warning": profile_warning} if profile_warning else {}),
+    }}
 
     ladder = title_ladder.analyze_title_ladder(
-        payload.title_records, seller_name=payload.seller_name)
+        payload.title_records, seller_name=payload.seller_name,
+        profile=profile)
     signals["title_ladder"] = ladder
     if ladder["score_penalty"]:
         _factor("title_ladder",
                 "; ".join(i["code"] for i in ladder["issues"]),
                 penalty=ladder["score_penalty"])
 
-    coverage = gazette.excision_coverage(payload.beacons, payload.gazette_record)
+    coverage = gazette.excision_coverage(
+        payload.beacons, payload.gazette_record,
+        excision_applicable=profile.excision_applicable)
     signals["gazette_coverage"] = coverage
     if coverage.get("status") == "outside_gazette":
         _factor("gazette_outside", coverage["detail"], penalty=35)
@@ -1205,7 +1226,8 @@ def lagos_title_check(payload: LagosTitleCheckInput) -> dict[str, Any]:
     if payload.asking_price_ngn is not None and payload.area:
         price = price_benchmarks.check_asking_price(
             payload.area, payload.asking_price_ngn,
-            plot_sqm=payload.plot_sqm, title_tier=payload.title_tier)
+            plot_sqm=payload.plot_sqm, title_tier=payload.title_tier,
+            benchmarks_file=profile.benchmarks_file)
         if price.get("status") in ("below_suspicious", "below_caution",
                                    "above_review"):
             _factor("price_vs_benchmark", price["detail"],
@@ -1219,14 +1241,16 @@ def lagos_title_check(payload: LagosTitleCheckInput) -> dict[str, Any]:
         perfection = perfection_costs.estimate_perfection_costs(
             payload.purchase_price_ngn, payload.assessed_value_ngn,
             area_tier=payload.area_tier,
-            assessment_date=payload.assessment_date)
+            assessment_date=payload.assessment_date,
+            profile=profile)
     else:
         perfection = {"status": "unavailable",
                       "reason": "no purchase price or assessed value supplied"}
     signals["perfection_estimate"] = perfection
 
     if payload.field_report is not None:
-        field = field_report.analyze_field_report(payload.field_report)
+        field = field_report.analyze_field_report(
+            payload.field_report, aliases=profile.fraud_vocabulary)
         if field["score_penalty"]:
             _factor("field_report",
                     "; ".join(f["code"] for f in field["factors"]),
@@ -1281,6 +1305,15 @@ def lagos_title_check(payload: LagosTitleCheckInput) -> dict[str, Any]:
         _factor("red_flags",
                 "; ".join(i["code"] for i in flags["issues"]),
                 penalty=flags["score_penalty"])
+
+    # ---- Round 32: FCT ground-rent lane (profile-gated) --------------------
+    gr = ground_rent.analyze_ground_rent(
+        payload.ground_rent, applicable=profile.ground_rent_lane)
+    signals["ground_rent"] = gr
+    if gr.get("score_penalty"):
+        _factor("ground_rent",
+                "; ".join(i["code"] for i in gr["issues"]),
+                penalty=gr["score_penalty"])
 
     # ---- deal gate: the checklist's deal rule ------------------------------
     gate = deal_gate.evaluate_deal_gate(signals)

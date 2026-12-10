@@ -57,6 +57,9 @@ _PENALTIES = {
     "excision_without_gazette": 25,
     "consent_unknown": 10,
     "no_history": 40,
+    # Round 32: customary Rights of Occupancy (common in northern states)
+    # are weaker titles — lenders treat them cautiously; advisory penalty.
+    "customary_rofo": 10,
 }
 
 
@@ -67,13 +70,25 @@ def _s(value: Any) -> str:
 def analyze_title_ladder(
     records: list[dict[str, Any]],
     seller_name: Optional[str] = None,
+    profile: Any = None,
 ) -> dict[str, Any]:
     """Analyze an ordered (oldest-first) registry transfer history against
-    the Lagos consent ladder.
+    the consent ladder.
 
     seller_name: the party currently offering the parcel — checked against
     the LAST recorded/consented owner.
+
+    profile (Round 32): a state_profiles.StateProfile. Adds the state's
+    extra root types (customary R of O in the North, pre-1978 deeds of
+    conveyance in the SE/SW), names the consent authority correctly
+    (Governor vs FCT Minister), and disables excision semantics where the
+    state has no excision concept (FCT — all land is federal).
     """
+    consent_authority = getattr(profile, "consent_authority", "Governor")
+    extra_roots = {str(t).strip().lower()
+                   for t in (getattr(profile, "extra_root_types", None) or ())}
+    excision_applicable = getattr(profile, "excision_applicable", True)
+
     issues: list[dict[str, str]] = []
 
     def issue(code: str, detail: str) -> None:
@@ -91,7 +106,7 @@ def analyze_title_ladder(
     # ---- ladder classification ---------------------------------------------
     if root_type in _STATUTORY_ROOT_TYPES:
         ladder = "statutory"
-    elif root_type in _EXCISION_ROOT_TYPES:
+    elif root_type in _EXCISION_ROOT_TYPES and excision_applicable:
         ladder = "excision"
         gazette_status = _s(root.get("gazette_status"))
         if gazette_status in ("in_process", "pending", "processing"):
@@ -102,6 +117,25 @@ def analyze_title_ladder(
             issue("excision_without_gazette",
                   "excision root of title has no gazette reference — "
                   "unverifiable against the Gazette")
+    elif root_type in _EXCISION_ROOT_TYPES and not excision_applicable:
+        # e.g. FCT: excision is not a title concept there — all land is
+        # federal. An "excision" claim is itself a red flag.
+        ladder = "unknown"
+        issue("excision_without_gazette",
+              f"'excision' is not a title concept in this state — all land "
+              f"is administered by {consent_authority}; an excision claim "
+              "here cannot be what it purports to be")
+    elif root_type in extra_roots:
+        if root_type == "customary_right_of_occupancy":
+            ladder = "customary_rofo"
+            issue("customary_rofo",
+                  "customary Right of Occupancy root — a weaker title than "
+                  "a statutory C of O / R of O; lenders treat it "
+                  "cautiously; confirm convertibility before pricing it "
+                  "as statutory")
+        else:
+            ladder = "statutory"  # pre-1978 deed of conveyance: court-
+                                  # accepted root, treated as statutory
     else:
         ladder = "unknown"
 
@@ -121,9 +155,10 @@ def analyze_title_ladder(
         if rtype in _TRANSFER_TYPES and ladder == "statutory":
             if consent is False:
                 issue("consent_gap",
-                      f"transfer to '{owner or 'unknown'}' has NO Governor's "
-                      "Consent — a statutory-title resale without consent is "
-                      "legally defective (s.22 Land Use Act)")
+                      f"transfer to '{owner or 'unknown'}' has NO "
+                      f"{consent_authority}'s Consent — a statutory-title "
+                      "resale without consent is legally defective "
+                      "(s.22 Land Use Act)")
             elif consent is None and not consent_unknown_flagged:
                 consent_unknown_flagged = True
                 issue("consent_unknown",

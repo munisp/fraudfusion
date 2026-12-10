@@ -59,15 +59,34 @@ def estimate_perfection_costs(
     assessed_value_ngn: Optional[float] = None,
     area_tier: str = "standard",
     assessment_date: Any = None,
+    profile: Any = None,
 ) -> dict[str, Any]:
-    """Estimate the Governor's Consent / perfection package.
+    """Estimate the consent / perfection package.
 
     assessed_value_ngn: the Lands Bureau / Blue Book assessed value when
     known — the true fee base. purchase_price_ngn is the provisional
     fallback. area_tier "prime" attaches the prime-corridor advisory.
     assessment_date: date the assessment was issued; assessments predating
     the Blue Book effective date (1 May 2026) are flagged as underestimates.
+
+    profile (Round 32): a state_profiles.StateProfile — the fee schedule,
+    consent authority, and per-state advisories (FCT 8%/3-6% ambiguity,
+    Rivers Certificate of Deposit, provisional-tariff warnings) come from
+    the profile, not hardcoded Lagos rates.
     """
+    rates: dict[str, float] = dict(STATUTORY_RATES)
+    package_rate = PACKAGE_RATE
+    consent_authority = "Governor"
+    tariff_provisional = False
+    tariff_note: Optional[str] = None
+    certificate_of_deposit = False
+    if profile is not None:
+        rates = dict(getattr(profile, "tariff_schedule", None) or rates)
+        package_rate = getattr(profile, "package_rate", None) or sum(rates.values())
+        consent_authority = getattr(profile, "consent_authority", consent_authority)
+        tariff_provisional = getattr(profile, "tariff_provisional", False)
+        tariff_note = getattr(profile, "tariff_note", None)
+        certificate_of_deposit = getattr(profile, "certificate_of_deposit", False)
     basis_value: Optional[float] = None
     basis = None
     if assessed_value_ngn is not None:
@@ -88,16 +107,24 @@ def estimate_perfection_costs(
                           "supplied — perfection costs not estimable"}
 
     line_items = {name: round(basis_value * rate, 2)
-                  for name, rate in STATUTORY_RATES.items()}
-    total = round(basis_value * PACKAGE_RATE, 2)
+                  for name, rate in rates.items()}
+    total = round(basis_value * package_rate, 2)
 
+    registry = getattr(profile, "registry_name", None) or "the Lands Bureau"
     advisories = [
-        "Obtain a written assessment from the Lands Bureau BEFORE agreeing "
+        f"Obtain a written assessment from {registry} BEFORE agreeing "
         "a price — the assessment, not the asking price, is the real bill",
         "Do not leave the title unperfected ('family receipt + survey' for "
         "years) — that is how buyers lose land to a second buyer who "
         "perfects first",
     ]
+    if tariff_provisional:
+        advisories.insert(0, f"PROVISIONAL tariff schedule — {tariff_note}")
+    if certificate_of_deposit:
+        advisories.append(
+            "Rivers State perfection runs in three stages including a "
+            "Certificate of Deposit step before registration — budget the "
+            "full sequence, not just the consent fee")
     if basis == "purchase_price":
         advisories.insert(0, "PROVISIONAL: estimate uses the purchase price "
                              "as the fee base; under the May-2026 Blue Book "
@@ -124,11 +151,15 @@ def estimate_perfection_costs(
         "basis": basis,
         "basis_value_ngn": basis_value,
         "line_items_ngn": line_items,
-        "package_rate": PACKAGE_RATE,
+        "package_rate": package_rate,
         "total_ngn": total,
         "advisories": advisories,
-        "provenance": {"statutory_package": "consent 1.5% + CGT 0.5% + "
-                                            "stamp 0.5% + registration 0.5%",
+        "provenance": {"statutory_package": " + ".join(
+                           f"{k.replace('_', ' ')} {v:.1%}"
+                           for k, v in rates.items()),
+                       "consent_authority": consent_authority,
+                       "tariff_provisional": tariff_provisional,
+                       "tariff_note": tariff_note,
                        "blue_book_effective_date": BLUE_BOOK_EFFECTIVE_DATE,
                        "assessment_date": assessment_date,
                        "assessment_pre_blue_book": pre_blue_book},

@@ -28,19 +28,37 @@ _DEFAULT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                              "..", "data", "lagos_price_benchmarks.json")
 BENCHMARKS_PATH = os.getenv("PRICE_BENCHMARKS_PATH", _DEFAULT_PATH)
 
-_cache: Optional[dict[str, Any]] = None
+_cache: dict[str, Optional[dict[str, Any]]] = {}
 
 
-def _load() -> Optional[dict[str, Any]]:
-    global _cache
-    if _cache is not None:
-        return _cache
+def _load(path: Optional[str] = None) -> Optional[dict[str, Any]]:
+    """Load a benchmark dataset. `None` path -> no verified state dataset."""
+    if path is None:
+        return None
+    if path in _cache:
+        return _cache[path]
     try:
-        with open(BENCHMARKS_PATH, "r", encoding="utf-8") as fh:
-            _cache = json.load(fh)
+        with open(path, "r", encoding="utf-8") as fh:
+            _cache[path] = json.load(fh)
     except (OSError, ValueError):
-        _cache = None
-    return _cache
+        _cache[path] = None
+    return _cache[path]
+
+
+def _resolve_path(benchmarks_file: Optional[str]) -> Optional[str]:
+    """Round 32: resolve a profile's benchmarks_file to a dataset path.
+
+    An explicit PRICE_BENCHMARKS_PATH env override wins (operator-controlled
+    dataset). A profile with benchmarks_file=None resolves to None — the
+    lane then reports unavailable rather than borrowing another state's
+    corridors.
+    """
+    if os.getenv("PRICE_BENCHMARKS_PATH"):
+        return BENCHMARKS_PATH
+    if benchmarks_file is None:
+        return None
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "..", "data", benchmarks_file)
 
 
 def _norm_area(area: str) -> str:
@@ -52,17 +70,23 @@ def check_asking_price(
     asking_ngn: float,
     plot_sqm: float = 600.0,
     title_tier: Optional[str] = None,
+    benchmarks_file: Optional[str] = "lagos_price_benchmarks.json",
 ) -> dict[str, Any]:
     """Deviation-check an asking price against the corridor benchmark.
 
     plot_sqm scales the benchmark linearly when the plot is not the standard
     600sqm. title_tier ("statutory" | "excision" | "mixed") is compared with
-    the area's typical tier for a mismatch advisory.
+    the area's typical tier for a mismatch advisory. benchmarks_file selects
+    the per-state dataset (Round 32); None means the state has no verified
+    corridor dataset and the lane reports unavailable.
     """
-    data = _load()
+    path = _resolve_path(benchmarks_file)
+    data = _load(path)
     if data is None:
-        return {"status": "unavailable",
-                "reason": f"benchmark dataset not readable at {BENCHMARKS_PATH}"}
+        reason = (f"benchmark dataset not readable at {path}" if path else
+                  "no verified corridor benchmark dataset for this state — "
+                  "deviation not computable")
+        return {"status": "unavailable", "reason": reason}
     meta = data.get("meta", {})
     key = _norm_area(area)
     bench = (data.get("areas") or {}).get(key)

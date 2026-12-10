@@ -27,7 +27,7 @@ estate".
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 _PENALTIES = {
     "omo_onile_claim": 30,
@@ -40,9 +40,25 @@ _PENALTIES = {
 }
 
 
-def analyze_field_report(report: dict[str, Any]) -> dict[str, Any]:
+def analyze_field_report(report: dict[str, Any],
+                         aliases: Optional[dict[str, str]] = None) -> dict[str, Any]:
     """Analyze a structured site-inspection report. Never raises; every
-    missing input is surfaced as unavailable coverage, not assumed clean."""
+    missing input is surfaced as unavailable coverage, not assumed clean.
+
+    aliases (Round 32): regional vocabulary mapped onto canonical signals,
+    e.g. Oyo's documented "land_grabbing" pattern -> omo_onile_claim.
+    Aliases score through the SAME canonical code — the regional name is
+    preserved in the detail string.
+    """
+    report = dict(report)
+    alias_fired: dict[str, str] = {}
+    for alias_key, canonical in (aliases or {}).items():
+        if alias_key == canonical:
+            continue
+        if report.get(alias_key) is True and report.get(canonical) is not True:
+            report[canonical] = True
+            alias_fired[canonical] = alias_key
+
     factors: list[dict[str, Any]] = []
     advisories: list[str] = []
     unavailable: list[str] = []
@@ -53,10 +69,12 @@ def analyze_field_report(report: dict[str, Any]) -> dict[str, Any]:
 
     # ---- hard signals -------------------------------------------------------
     if report.get("omo_onile_claim") is True:
+        alias_note = (f" (reported as '{alias_fired['omo_onile_claim']}')"
+                      if "omo_onile_claim" in alias_fired else "")
         penalize("omo_onile_claim",
                  "an omo-onile / local-structure claim was encountered on "
-                 "site — disputes like this rarely show up on paper; do not "
-                 "rely on documents alone")
+                 f"site{alias_note} — disputes like this rarely show up on "
+                 "paper; do not rely on documents alone")
     elif report.get("omo_onile_claim") is None:
         unavailable.append("omo_onile_claim")
 
