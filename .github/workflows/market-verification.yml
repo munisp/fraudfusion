@@ -1,0 +1,24 @@
+name: Market verification
+on:
+  push:
+    branches: [main, fix/multi-market-readiness-20261214]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: services/go/chargeback-fraud-detector/go.mod
+          cache-dependency-path: services/go/chargeback-fraud-detector/go.sum
+      - working-directory: services/go/chargeback-fraud-detector
+        run: |
+          go mod verify
+          go vet ./...
+          go test -race ./...
+          go build ./...
