@@ -22,10 +22,9 @@ import (
 )
 
 const (
-	serviceName        = "chargeback-fraud-detector"
-	defaultTimeout     = 10 * time.Second
-	maxRequestBody     = 1 << 20
-	highValueThreshold = 100000.0
+	serviceName    = "chargeback-fraud-detector"
+	defaultTimeout = 10 * time.Second
+	maxRequestBody = 1 << 20
 )
 
 type transactionRequest struct {
@@ -67,6 +66,30 @@ type app struct {
 	db        *pgxpool.Pool
 	keycloak  *keycloakClient
 	serverURL string
+}
+
+// One market per deployment. Never interpret another currency using the
+// domestic threshold without an explicit conversion.
+var homeCurrency, highValueThreshold = marketPolicy()
+
+func marketPolicy() (string, float64) {
+	currency := strings.ToUpper(strings.TrimSpace(envOr("HOME_CURRENCY", "NGN")))
+	if len(currency) != 3 || strings.Trim(currency, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+		panic("HOME_CURRENCY must be a three-letter currency code")
+	}
+	raw := strings.TrimSpace(os.Getenv("HIGH_VALUE_THRESHOLD"))
+	if raw == "" && currency == "NGN" {
+		return currency, 100000
+	}
+	value, err := strconv.ParseFloat(raw, 64)
+	if err != nil || value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
+		panic("configure a positive finite HIGH_VALUE_THRESHOLD in home currency")
+	}
+	return currency, value
+}
+
+func domestic(code string) bool {
+	return strings.EqualFold(strings.TrimSpace(code), homeCurrency)
 }
 
 func main() {
@@ -207,11 +230,11 @@ func (a *app) detectFriendlyFraud(c *gin.Context) {
 		indicators = append(indicators, "prior_friendly_fraud_case")
 		confidence += math.Min(0.35, float64(priorCases)*0.18)
 	}
-	if req.Amount >= highValueThreshold {
+	if highValue(req) {
 		indicators = append(indicators, "high_value_transaction")
 		confidence += 0.15
 	}
-	if req.Currency != "NGN" {
+	if !domestic(req.Currency) {
 		indicators = append(indicators, "cross_currency_transaction")
 		confidence += 0.05
 	}
@@ -593,11 +616,11 @@ func actor(c *gin.Context) string {
 func calculateTransactionRisk(req transactionRequest, customerHistory, merchantHistory int) (int, []string) {
 	score := 0
 	factors := make([]string, 0, 5)
-	if req.Amount >= highValueThreshold {
+	if highValue(req) {
 		score += 25
 		factors = append(factors, "high_value_transaction")
 	}
-	if req.Currency != "NGN" {
+	if !domestic(req.Currency) {
 		score += 15
 		factors = append(factors, "cross_currency_transaction")
 	}
@@ -690,4 +713,18 @@ func min(a, b int) int {
 		return a
 	}
 	return b
+}
+
+// Preserve the original risk policy only for legacy, unconfigured deployments.
+// In configured markets an unknown foreign threshold goes to risk review.
+func highValue(req transactionRequest) bool {
+	if domestic(req.Currency) || os.Getenv("HOME_CURRENCY") == "" {
+		return req.Amount >= highValueThreshold
+	}
+	code := strings.ToUpper(strings.TrimSpace(req.Currency))
+	if len(code) != 3 || strings.Trim(code, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+		return true
+	}
+	threshold, err := strconv.ParseFloat(os.Getenv("HIGH_VALUE_THRESHOLD_"+code), 64)
+	return err != nil || math.IsNaN(threshold) || math.IsInf(threshold, 0) || threshold <= 0 || req.Amount >= threshold
 }
