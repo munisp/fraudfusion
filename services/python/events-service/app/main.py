@@ -22,13 +22,19 @@ from typing import Any, Optional
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from . import aid as aid_mod
+from . import credentials as cred_mod
 from . import escrow as escrow_mod
 from . import gate as gate_mod
 from . import hospitality as hosp_mod
 from . import integrity as integrity_mod
+from . import payroll as payroll_mod
+from . import procurement as proc_mod
+from . import registry as registry_mod
 from . import tickets as tickets_mod
 from . import transfers as transfers_mod
 from . import vendors as vendors_mod
+from . import titles as titles_mod
 from . import whistleblower as wb_mod
 from .db import Database, get_db
 
@@ -231,6 +237,137 @@ class InventoryCount(BaseModel):
 
 class BundleCompile(BaseModel):
     case_ref: str = Field(min_length=1)
+
+class PersonRegister(BaseModel):
+    person_ref: str = Field(min_length=1)
+    identity_raw: str = Field(min_length=4)
+    full_name: str = Field(min_length=1)
+
+
+class PersonStatus(BaseModel):
+    status: str = Field(min_length=1)
+
+
+class EmploymentAdd(BaseModel):
+    person_id: str = Field(min_length=1)
+    agency: str = Field(min_length=1)
+    role: str = Field(min_length=1)
+    salary_account_raw: str = Field(min_length=4)
+    monthly_kobo: int = Field(gt=0)
+
+
+class PayrollRunCreate(BaseModel):
+    period: str = Field(min_length=1)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+class OperatorRegister(BaseModel):
+    operator_type: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    license_ref: str = Field(min_length=1)
+
+
+class OperatorStatus(BaseModel):
+    status: str = Field(min_length=1)
+
+
+class PolicyRegister(BaseModel):
+    operator_id: str = Field(min_length=1)
+    policy_code: str = Field(min_length=1)
+    holder_name: str = Field(min_length=1)
+    premium_kobo: int = Field(default=0, ge=0)
+
+
+class PolicyVerify(BaseModel):
+    policy_code: str = Field(min_length=1)
+
+
+class BidderRegister(BaseModel):
+    name: str = Field(min_length=1)
+    beneficial_owners: str = Field(default="")
+
+
+class TenderCreate(BaseModel):
+    ref: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    budget_kobo: int = Field(gt=0)
+
+
+class BidSubmit(BaseModel):
+    bidder_id: str = Field(min_length=1)
+    amount_kobo: int = Field(gt=0)
+
+
+class AwardRequest(BaseModel):
+    bid_id: str = Field(min_length=1)
+
+
+class MilestoneAdd(BaseModel):
+    seq: int = Field(ge=1)
+    amount_kobo: int = Field(gt=0)
+
+
+class EvidenceSubmit(BaseModel):
+    evidence_hash: str = Field(min_length=16)
+
+
+class TitleRegister(BaseModel):
+    title_ref: str = Field(min_length=1)
+    parcel_ref: str = Field(min_length=1)
+    owner_name: str = Field(min_length=1)
+    doc_hash: str = Field(min_length=16)
+
+
+class TitleVerify(BaseModel):
+    title_ref: str = Field(min_length=1)
+    doc_hash: str = Field(min_length=1)
+
+
+class CollateralPledge(BaseModel):
+    title_id: str = Field(min_length=1)
+    lender: str = Field(min_length=1)
+    loan_ref: str = Field(min_length=1)
+    doc_hash: str = Field(min_length=16)
+
+
+class BeneficiaryRegister(BaseModel):
+    identity_raw: str = Field(min_length=4)
+    full_name: str = Field(min_length=1)
+    program: str = Field(min_length=1)
+    wallet_ref: str = Field(min_length=1)
+
+
+class DistributionCreate(BaseModel):
+    program: str = Field(min_length=1)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+class DistributionPay(BaseModel):
+    beneficiary_id: str = Field(min_length=1)
+    amount_kobo: int = Field(gt=0)
+    destination_wallet: str = Field(min_length=1)
+
+
+class InstitutionRegister(BaseModel):
+    name: str = Field(min_length=1)
+    code: str = Field(min_length=1)
+
+
+class InstitutionStatus(BaseModel):
+    status: str = Field(min_length=1)
+
+
+class CredentialIssue(BaseModel):
+    institution_id: str = Field(min_length=1)
+    credential_ref: str = Field(min_length=1)
+    holder_identity_raw: str = Field(min_length=4)
+    title: str = Field(min_length=1)
+    year: int = Field(ge=1950, le=2100)
+
+
+class CredentialVerify(BaseModel):
+    credential_ref: str = Field(min_length=1)
+
 
 
 def create_app() -> FastAPI:
@@ -590,5 +727,254 @@ def create_app() -> FastAPI:
                    db: Database = Depends(get_db)) -> dict[str, Any]:
         return integrity_mod.get_evidence_bundle(db, tenant_id=tenant_id,
                                                  bundle_id=bundle_id)
+
+
+    # -- Round 41: verified payroll registry (ghost-worker control) --------
+
+    @app.post("/v1/payroll/persons", dependencies=deps)
+    def register_person(body: PersonRegister,
+                        tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payroll_mod.register_person(
+            db, tenant_id=tenant_id, person_ref=body.person_ref,
+            identity_raw=body.identity_raw, full_name=body.full_name)
+
+    @app.post("/v1/payroll/persons/{person_id}:status", dependencies=deps)
+    def person_status(person_id: str, body: PersonStatus,
+                      tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payroll_mod.update_person_status(
+            db, tenant_id=tenant_id, person_id=person_id, status=body.status)
+
+    @app.post("/v1/payroll/employments", dependencies=deps)
+    def add_employment(body: EmploymentAdd,
+                       tenant_id: str = Depends(_tenant),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payroll_mod.add_employment(
+            db, tenant_id=tenant_id, person_id=body.person_id,
+            agency=body.agency, role=body.role,
+            salary_account_raw=body.salary_account_raw,
+            monthly_kobo=body.monthly_kobo)
+
+    @app.post("/v1/payroll/runs", dependencies=deps)
+    def create_run(body: PayrollRunCreate,
+                   tenant_id: str = Depends(_tenant),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payroll_mod.create_run(db, tenant_id=tenant_id,
+                                      period=body.period,
+                                      idempotency_key=body.idempotency_key)
+
+    @app.post("/v1/payroll/runs/{run_id}:pay", dependencies=deps)
+    def pay_run(run_id: str, tenant_id: str = Depends(_tenant),
+                db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payroll_mod.pay_run(db, tenant_id=tenant_id, run_id=run_id)
+
+    @app.get("/v1/payroll/ghost-report", dependencies=deps)
+    def ghost_report(tenant_id: str = Depends(_tenant),
+                     db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payroll_mod.ghost_report(db, tenant_id=tenant_id)
+
+    # -- Round 41: operator & policy verification ---------------------------
+
+    @app.post("/v1/registry/operators", dependencies=deps)
+    def register_operator(body: OperatorRegister,
+                          tenant_id: str = Depends(_tenant),
+                          db: Database = Depends(get_db)) -> dict[str, Any]:
+        return registry_mod.register_operator(
+            db, tenant_id=tenant_id, operator_type=body.operator_type,
+            name=body.name, license_ref=body.license_ref)
+
+    @app.post("/v1/registry/operators/{operator_id}:status",
+              dependencies=deps)
+    def operator_status(operator_id: str, body: OperatorStatus,
+                        tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return registry_mod.set_operator_status(
+            db, tenant_id=tenant_id, operator_id=operator_id,
+            status=body.status)
+
+    @app.post("/v1/registry/policies", dependencies=deps)
+    def register_policy(body: PolicyRegister,
+                        tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return registry_mod.register_policy(
+            db, tenant_id=tenant_id, operator_id=body.operator_id,
+            policy_code=body.policy_code, holder_name=body.holder_name,
+            premium_kobo=body.premium_kobo)
+
+    @app.post("/v1/registry/policies:verify", dependencies=deps)
+    def verify_policy(body: PolicyVerify,
+                      tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return registry_mod.verify_policy(db, tenant_id=tenant_id,
+                                          policy_code=body.policy_code)
+
+    # -- Round 41: procurement integrity -------------------------------------
+
+    @app.post("/v1/procurement/bidders", dependencies=deps)
+    def register_bidder(body: BidderRegister,
+                        tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return proc_mod.register_bidder(
+            db, tenant_id=tenant_id, name=body.name,
+            beneficial_owners=body.beneficial_owners)
+
+    @app.post("/v1/procurement/tenders", dependencies=deps)
+    def create_tender(body: TenderCreate,
+                      tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return proc_mod.create_tender(db, tenant_id=tenant_id, ref=body.ref,
+                                      title=body.title,
+                                      budget_kobo=body.budget_kobo)
+
+    @app.post("/v1/procurement/tenders/{tender_id}/bids", dependencies=deps)
+    def submit_bid(tender_id: str, body: BidSubmit,
+                   tenant_id: str = Depends(_tenant),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return proc_mod.submit_bid(db, tenant_id=tenant_id,
+                                   tender_id=tender_id,
+                                   bidder_id=body.bidder_id,
+                                   amount_kobo=body.amount_kobo)
+
+    @app.post("/v1/procurement/tenders/{tender_id}:award", dependencies=deps)
+    def award_tender(tender_id: str, body: AwardRequest,
+                     tenant_id: str = Depends(_tenant),
+                     db: Database = Depends(get_db)) -> dict[str, Any]:
+        return proc_mod.award_tender(db, tenant_id=tenant_id,
+                                     tender_id=tender_id, bid_id=body.bid_id)
+
+    @app.post("/v1/procurement/tenders/{tender_id}/milestones",
+              dependencies=deps)
+    def add_milestone(tender_id: str, body: MilestoneAdd,
+                      tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return proc_mod.add_milestone(db, tenant_id=tenant_id,
+                                      tender_id=tender_id, seq=body.seq,
+                                      amount_kobo=body.amount_kobo)
+
+    @app.post("/v1/procurement/milestones/{milestone_id}:evidence",
+              dependencies=deps)
+    def milestone_evidence(milestone_id: str, body: EvidenceSubmit,
+                           tenant_id: str = Depends(_tenant),
+                           db: Database = Depends(get_db)) -> dict[str, Any]:
+        return proc_mod.submit_milestone_evidence(
+            db, tenant_id=tenant_id, milestone_id=milestone_id,
+            evidence_hash=body.evidence_hash)
+
+    @app.post("/v1/procurement/milestones/{milestone_id}:release",
+              dependencies=deps)
+    def milestone_release(milestone_id: str,
+                          tenant_id: str = Depends(_tenant),
+                          db: Database = Depends(get_db)) -> dict[str, Any]:
+        return proc_mod.release_milestone(db, tenant_id=tenant_id,
+                                          milestone_id=milestone_id)
+
+    # -- Round 41: title & collateral registry --------------------------------
+
+    @app.post("/v1/titles", dependencies=deps)
+    def register_title(body: TitleRegister,
+                       tenant_id: str = Depends(_tenant),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return titles_mod.register_title(
+            db, tenant_id=tenant_id, title_ref=body.title_ref,
+            parcel_ref=body.parcel_ref, owner_name=body.owner_name,
+            doc_hash=body.doc_hash)
+
+    @app.post("/v1/titles:verify", dependencies=deps)
+    def verify_title(body: TitleVerify,
+                     tenant_id: str = Depends(_tenant),
+                     db: Database = Depends(get_db)) -> dict[str, Any]:
+        return titles_mod.verify_title(db, tenant_id=tenant_id,
+                                       title_ref=body.title_ref,
+                                       presented_doc_hash=body.doc_hash)
+
+    @app.post("/v1/collateral", dependencies=deps)
+    def pledge_collateral(body: CollateralPledge,
+                          tenant_id: str = Depends(_tenant),
+                          db: Database = Depends(get_db)) -> dict[str, Any]:
+        return titles_mod.pledge_collateral(
+            db, tenant_id=tenant_id, title_id=body.title_id,
+            lender=body.lender, loan_ref=body.loan_ref,
+            presented_doc_hash=body.doc_hash)
+
+    @app.post("/v1/collateral/{collateral_id}:release", dependencies=deps)
+    def release_collateral(collateral_id: str,
+                           tenant_id: str = Depends(_tenant),
+                           db: Database = Depends(get_db)) -> dict[str, Any]:
+        return titles_mod.release_collateral(
+            db, tenant_id=tenant_id, collateral_id=collateral_id)
+
+    # -- Round 41: aid & subsidy distribution integrity ------------------------
+
+    @app.post("/v1/aid/beneficiaries", dependencies=deps)
+    def register_beneficiary(body: BeneficiaryRegister,
+                             tenant_id: str = Depends(_tenant),
+                             db: Database = Depends(get_db)) -> dict[str, Any]:
+        return aid_mod.register_beneficiary(
+            db, tenant_id=tenant_id, identity_raw=body.identity_raw,
+            full_name=body.full_name, program=body.program,
+            wallet_ref=body.wallet_ref)
+
+    @app.post("/v1/aid/distributions", dependencies=deps)
+    def create_distribution(body: DistributionCreate,
+                            tenant_id: str = Depends(_tenant),
+                            db: Database = Depends(get_db)) -> dict[str, Any]:
+        return aid_mod.create_distribution(
+            db, tenant_id=tenant_id, program=body.program,
+            idempotency_key=body.idempotency_key)
+
+    @app.post("/v1/aid/distributions/{distribution_id}:pay",
+              dependencies=deps)
+    def pay_beneficiary(distribution_id: str, body: DistributionPay,
+                        tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return aid_mod.pay_beneficiary(
+            db, tenant_id=tenant_id, distribution_id=distribution_id,
+            beneficiary_id=body.beneficiary_id,
+            amount_kobo=body.amount_kobo,
+            destination_wallet=body.destination_wallet)
+
+    @app.post("/v1/aid/distributions/{distribution_id}:reconcile",
+              dependencies=deps)
+    def reconcile_distribution(distribution_id: str,
+                               tenant_id: str = Depends(_tenant),
+                               db: Database = Depends(get_db)) -> dict[str, Any]:
+        return aid_mod.reconcile_distribution(
+            db, tenant_id=tenant_id, distribution_id=distribution_id)
+
+    # -- Round 41: credential verification --------------------------------------
+
+    @app.post("/v1/credentials/institutions", dependencies=deps)
+    def register_institution(body: InstitutionRegister,
+                             tenant_id: str = Depends(_tenant),
+                             db: Database = Depends(get_db)) -> dict[str, Any]:
+        return cred_mod.register_institution(db, tenant_id=tenant_id,
+                                             name=body.name, code=body.code)
+
+    @app.post("/v1/credentials/institutions/{institution_id}:status",
+              dependencies=deps)
+    def institution_status(institution_id: str, body: InstitutionStatus,
+                           tenant_id: str = Depends(_tenant),
+                           db: Database = Depends(get_db)) -> dict[str, Any]:
+        return cred_mod.set_institution_status(
+            db, tenant_id=tenant_id, institution_id=institution_id,
+            status=body.status)
+
+    @app.post("/v1/credentials", dependencies=deps)
+    def issue_credential(body: CredentialIssue,
+                         tenant_id: str = Depends(_tenant),
+                         db: Database = Depends(get_db)) -> dict[str, Any]:
+        return cred_mod.issue_credential(
+            db, tenant_id=tenant_id, institution_id=body.institution_id,
+            credential_ref=body.credential_ref,
+            holder_identity_raw=body.holder_identity_raw,
+            title=body.title, year=body.year)
+
+    @app.post("/v1/credentials:verify", dependencies=deps)
+    def verify_credential(body: CredentialVerify,
+                          tenant_id: str = Depends(_tenant),
+                          db: Database = Depends(get_db)) -> dict[str, Any]:
+        return cred_mod.verify_credential(db, tenant_id=tenant_id,
+                                          credential_ref=body.credential_ref)
 
     return app
