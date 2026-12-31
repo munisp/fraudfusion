@@ -19,7 +19,7 @@ import os
 import secrets
 from typing import Any, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from . import adapters as adapters_mod
@@ -48,6 +48,12 @@ from . import warehouse as warehouse_mod
 from . import outbox as outbox_mod
 from . import publisher as publisher_mod
 from . import lakehouse as lakehouse_mod
+from . import workflows as workflows_mod
+from . import cv_guard as cv_mod
+from . import behavioral as behavioral_mod
+from . import triage as triage_mod
+from . import rings as rings_mod
+from . import forecast as forecast_mod
 from . import tickets as tickets_mod
 from . import transfers as transfers_mod
 from . import vendors as vendors_mod
@@ -1641,5 +1647,70 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=422, detail="out_dir required")
         return lakehouse_mod.export_jsonl(db, tenant_id=tenant_id,
                                           out_dir=out_dir)
+
+    # -- Round 53/54: workflow activities + AI/ML/CV detection ---------------
+
+    @app.post("/v1/workflows:run", dependencies=deps)
+    def workflow_run(body: dict, tenant_id: str = Depends(_tenant),
+                     db: Database = Depends(get_db)) -> dict[str, Any]:
+        activities = {
+            "escalate_stale_refund_holds":
+                workflows_mod.escalate_stale_refund_holds,
+            "escalate_stale_withdrawals":
+                workflows_mod.escalate_stale_withdrawals,
+            "scheme_freeze_review": workflows_mod.scheme_freeze_review,
+        }
+        fn = activities.get(str(body.get("activity", "")))
+        if not fn:
+            raise HTTPException(status_code=422,
+                                detail="unknown activity; known: "
+                                + ", ".join(sorted(activities)))
+        return fn(db, tenant_id=tenant_id, **(body.get("args") or {}))
+
+    @app.post("/v1/tickets/{ticket_id}:verify-frame", dependencies=deps)
+    async def verify_frame(ticket_id: str, request: Request,
+                           tenant_id: str = Depends(_tenant),
+                           db: Database = Depends(get_db)) -> dict[str, Any]:
+        png = await request.body()
+        if len(png) < 100:
+            raise HTTPException(status_code=422,
+                                detail="frame image body required")
+        return cv_mod.verify_frame(db, tenant_id=tenant_id,
+                                   ticket_id=ticket_id, png_bytes=png)
+
+    @app.get("/v1/analytics/gates/{event_id}/anomalies", dependencies=deps)
+    def gate_anomalies(event_id: str, tenant_id: str = Depends(_tenant),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return behavioral_mod.gate_scan_anomalies(db, tenant_id=tenant_id,
+                                                  event_id=event_id)
+
+    @app.get("/v1/analytics/markets/{market_id}/collector-anomalies",
+             dependencies=deps)
+    def collector_anomalies(market_id: str,
+                            tenant_id: str = Depends(_tenant),
+                            db: Database = Depends(get_db)) -> dict[str, Any]:
+        return behavioral_mod.collector_anomalies(db, tenant_id=tenant_id,
+                                                  market_id=market_id)
+
+    @app.post("/v1/analytics/rings:detect", dependencies=deps)
+    def rings_detect(tenant_id: str = Depends(_tenant),
+                     db: Database = Depends(get_db)) -> dict[str, Any]:
+        return rings_mod.detect_rings(db, tenant_id=tenant_id)
+
+    @app.get("/v1/schemes/{scheme_id}/collapse-risk", dependencies=deps)
+    def collapse_risk(scheme_id: str, tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return forecast_mod.collapse_probability(db, tenant_id=tenant_id,
+                                                 scheme_id=scheme_id)
+
+    @app.post("/v1/tips/{tip_id}:triage", dependencies=deps)
+    def tip_triage(tip_id: str, tenant_id: str = Depends(_tenant),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        try:
+            llm = triage_mod.OllamaClient()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+        return triage_mod.triage_tip(db, tenant_id=tenant_id,
+                                     tip_id=tip_id, llm=llm)
 
     return app

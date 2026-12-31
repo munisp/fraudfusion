@@ -1,0 +1,23 @@
+# Round 53: workflow registrations for the temporal-orchestrator worker.
+# Each maps a durable schedule to an events-service activity; the activities
+# themselves live in app/workflows.py and are unit-tested without a server.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: events-workflows
+  namespace: fraudfusion-services
+data:
+  workflows.yaml: |
+    workflows:
+      - name: refund-sla-watch
+        schedule: "*/15 * * * *"
+        activity: escalate_stale_refund_holds
+        args: {sla_hours: 48}
+      - name: withdrawal-stale-watch
+        schedule: "0 * * * *"
+        activity: escalate_stale_withdrawals
+        args: {stale_hours: 24}
+      - name: scheme-freeze-review
+        schedule: "0 6 * * *"
+        activity: scheme_freeze_review
+        args: {}

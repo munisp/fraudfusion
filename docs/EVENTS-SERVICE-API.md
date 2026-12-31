@@ -177,3 +177,25 @@ scripts_sealed.
 
 Downstream: Redpanda topic -> events-consumer -> `events_archive` + weekly aggregates
 (intel service); jsonl export -> MinIO lakehouse bucket for ad-hoc analytics.
+
+## Middleware wiring + AI/ML detection (Rounds 53-54)
+
+Gateway: events-service is now routed in deploy/gateway/apisix-routes.yaml —
+gate:scan (100/s), codes:verify* (60/s) and products:lookup are partner-facing with
+key-auth + limit-req; the staff surface (/api/v1/*) is internal with edge rate
+limits, Keycloak OIDC in-service. Contract enforced by the gateway-sync validator.
+
+Workflows (Temporal-ready activities in app/workflows.py, also cron-callable via
+POST /v1/workflows:run): refund SLA watch, stale withdrawal escalation, scheme
+freeze review — each escalation lands in the outbox, so dashboards see them.
+
+AI/ML/CV/LLM surface:
+
+| Route | Capability |
+|---|---|
+| `POST /v1/tickets/{id}:verify-frame` | CV screen-recapture detection — FFT peak-share (moiré) + glare; CPU-only numpy/PIL, no model download |
+| `GET /v1/analytics/gates/{event_id}/anomalies` | Robust z-score (median/MAD) per-gate scan-rate outliers — learned baselines, not static thresholds |
+| `GET /v1/analytics/markets/{id}/collector-anomalies` | Same scorer for levy collectors |
+| `POST /v1/analytics/rings:detect` | Collusion rings: one account claimed across payroll + aid + vendor payables, components of 3+ identities emitted as network.ring_detected |
+| `GET /v1/schemes/{id}/collapse-risk` | Holt trend + payout-coverage collapse probability (honestly labelled heuristic v1 until labeled collapses exist) |
+| `POST /v1/tips/{id}:triage` | LLM extraction (Ollama, EN/Pidgin/Yoruba/Hausa/Igbo) — names/orgs hashed before storage; 503 fail-closed with no model |

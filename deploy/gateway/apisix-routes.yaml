@@ -187,6 +187,72 @@ routes:
       prometheus:
         prefer_name: true
 
+
+  # ---------------- Events & integrity service (Round 53) ----------------
+  - id: events-gate-scan
+    uri: /api/v1/events/*/gate:scan
+    methods: [POST]
+    upstream_url: http://events-service.fraudfusion-services.svc.cluster.local:8950
+    public: true
+    description: Gate scanner ingestion — hot path, high rate, edge auth
+    plugins:
+      key-auth: {}
+      limit-req:
+        rate: 100
+        burst: 50
+        key: consumer_name
+        rejected_code: 429
+      prometheus:
+        prefer_name: true
+
+  - id: events-codes-verify
+    uri: /api/v1/codes:verify*
+    methods: [POST]
+    upstream_url: http://events-service.fraudfusion-services.svc.cluster.local:8950
+    public: true
+    description: Ticket/unit/receipt code verification (gates, inspectors)
+    plugins:
+      key-auth: {}
+      limit-req:
+        rate: 60
+        burst: 30
+        key: consumer_name
+        rejected_code: 429
+      prometheus:
+        prefer_name: true
+
+  - id: events-public-lookup
+    uri: /api/v1/products:lookup*
+    methods: [GET]
+    upstream_url: http://events-service.fraudfusion-services.svc.cluster.local:8950
+    public: true
+    description: Consumer product registry lookup (scratch-and-verify)
+    plugins:
+      key-auth: {}
+      limit-req:
+        rate: 30
+        burst: 10
+        key: consumer_name
+        rejected_code: 429
+      prometheus:
+        prefer_name: true
+
+  - id: events-admin
+    uri: /api/v1/*
+    methods: [GET, POST]
+    upstream_url: http://events-service.fraudfusion-services.svc.cluster.local:8950
+    public: false
+    description: Staff operations surface — studio, verticals, analytics,
+      imports; Keycloak OIDC stays in-service for staff traffic
+    plugins:
+      limit-req:
+        rate: 30
+        burst: 15
+        key: remote_addr
+        rejected_code: 429
+      prometheus:
+        prefer_name: true
+
 # ---------------- Consumers ----------------
 # Managed declaratively only for bootstrap/smoke identities. Production
 # partner consumers are synced from the platform API-key store by the
