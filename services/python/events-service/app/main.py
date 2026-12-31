@@ -22,12 +22,14 @@ from typing import Any, Optional
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from . import adapters as adapters_mod
 from . import aid as aid_mod
 from . import credentials as cred_mod
 from . import escrow as escrow_mod
 from . import gate as gate_mod
 from . import hospitality as hosp_mod
 from . import integrity as integrity_mod
+from . import network as network_mod
 from . import payroll as payroll_mod
 from . import procurement as proc_mod
 from . import registry as registry_mod
@@ -237,6 +239,25 @@ class InventoryCount(BaseModel):
 
 class BundleCompile(BaseModel):
     case_ref: str = Field(min_length=1)
+
+
+class SourceRegister(BaseModel):
+    kind: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    base_url: str = Field(min_length=8)
+
+
+class RegistryCheck(BaseModel):
+    kind: str = Field(min_length=1)
+    subject: str = Field(min_length=4)
+
+
+class VerdictHistory(BaseModel):
+    subject: str = Field(min_length=4)
+
+
+class AlertUpdate(BaseModel):
+    status: str = Field(min_length=1)
 
 class PersonRegister(BaseModel):
     person_ref: str = Field(min_length=1)
@@ -976,5 +997,52 @@ def create_app() -> FastAPI:
                           db: Database = Depends(get_db)) -> dict[str, Any]:
         return cred_mod.verify_credential(db, tenant_id=tenant_id,
                                           credential_ref=body.credential_ref)
+
+
+    # -- Round 42: cross-vertical network -----------------------------------
+
+    @app.post("/v1/network:sweep", dependencies=deps)
+    def network_sweep(tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return network_mod.sweep(db, tenant_id=tenant_id)
+
+    @app.get("/v1/network/alerts", dependencies=deps)
+    def network_alerts(status: str | None = None,
+                       tenant_id: str = Depends(_tenant),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return network_mod.list_alerts(db, tenant_id=tenant_id,
+                                       status=status)
+
+    @app.post("/v1/network/alerts/{alert_id}:update", dependencies=deps)
+    def network_alert_update(alert_id: str, body: AlertUpdate,
+                             tenant_id: str = Depends(_tenant),
+                             db: Database = Depends(get_db)) -> dict[str, Any]:
+        return network_mod.update_alert(db, tenant_id=tenant_id,
+                                        alert_id=alert_id, status=body.status)
+
+    # -- Round 42: external registry adapters --------------------------------
+
+    @app.post("/v1/integrations/sources", dependencies=deps)
+    def register_source(body: SourceRegister,
+                        tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return adapters_mod.register_source(db, tenant_id=tenant_id,
+                                            kind=body.kind, name=body.name,
+                                            base_url=body.base_url)
+
+    @app.post("/v1/integrations:check", dependencies=deps)
+    def registry_check(body: RegistryCheck,
+                       tenant_id: str = Depends(_tenant),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return adapters_mod.check_registry(db, tenant_id=tenant_id,
+                                           kind=body.kind,
+                                           subject=body.subject)
+
+    @app.post("/v1/integrations:history", dependencies=deps)
+    def verdict_history(body: VerdictHistory,
+                        tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return adapters_mod.verdict_history(db, tenant_id=tenant_id,
+                                            subject=body.subject)
 
     return app
