@@ -269,3 +269,45 @@ signature plus SERVER-rendered merchant identity, never the sticker.
 
 Tests: `tests/test_round59_payee_codes.py` (6) — server-rendered name, unbound 409,
 venue mismatch reject, forged code reject, confirm + report + alert count, page served.
+
+## Round 60 — security hardening (red-team closure)
+
+Seven attack-surface closures, each test-backed:
+
+1. **Verified staff identity (W1)** — `POST /v1/identity/token` issues HMAC-signed
+   `ffid.` tokens (claims: staff_id, role, tenant, exp). `_privileged`/`_staff`
+   now trust the signed token; raw `X-Staff-Role` headers work only with
+   `FF_DEV_HEADER_AUTH=1` (dev/test). A route that ever bypasses the gateway no
+   longer hands admin to anyone who can set a header.
+2. **Key revocation (W2)** — `POST /v1/keys/{id}:revoke` (privileged) break-glass
+   kills a compromised signing key; every code it signed fails verification.
+   Rotation (retired keys keep verifying) unchanged.
+3. **Outbox hash chain (W3)** — every event is sha256-chained to its predecessor;
+   `GET /v1/outbox/verify-chain` (privileged) detects injection, tampering and
+   mid-stream deletion in one pass. Protects every downstream detector from
+   analytics poisoning. (Tail-deletion needs an external checkpoint anchor —
+   documented limitation.)
+4. **Public-oracle rate limiting (W4)** — in-process sliding window (default
+   30/min per source IP, `FF_PUBLIC_RATE_LIMIT`) on /v1/public/verify,
+   /v1/public/pay, /verify, /pay. Mass code enumeration dies with 429 even with
+   no gateway in front.
+5. **Settlement holdback + corroborated swap reports (W5)** — confirmed payments
+   carry `holdback_until` (default 24h, `FF_MERCHANT_HOLDBACK_HOURS`);
+   `GET /v1/settlement/ready` (privileged) is the only settleable view, so
+   fly-by-night merchants can't collect-and-vanish. Wrong-merchant reports are
+   fingerprinted (keyed HMAC of source) and corroboration-counted: 1 distinct
+   reporter = "unverified", 2+ = "confirmed" — a rival can't smear a merchant
+   with a report flood.
+6. **HMAC-keyed PII hashing (W6)** — `app/pii.py`: staff phone numbers (and any
+   low-entropy identifier) stored/exported as keyed HMAC-SHA256
+   (`FF_PII_HMAC_KEY`), not bare sha256 — dictionary-attack resistance for the
+   lakehouse path.
+7. **Gate device enrollment + manifest key pinning (W7)** —
+   `POST /v1/gate/devices` (privileged) enrolls devices; once a tenant adopts
+   enrollment, manifests ship only to known active devices (`X-Device-Id`),
+   and `POST /v1/gate/devices/{id}:status` suspends/wipes lost phones. The
+   scanner pins the tenant's verification keys at first offline-pack download
+   and REFUSES later packs that offer no previously pinned key (manifest
+   poisoning via hostile venue Wi-Fi).
+
+Tests: `tests/test_round60_security.py` (19). Suite: 226/226.

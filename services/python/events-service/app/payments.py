@@ -10,7 +10,9 @@ terminal trip the behavioral scorer.
 
 from __future__ import annotations
 
+import os
 import secrets
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import HTTPException
@@ -117,32 +119,70 @@ def public_payee_lookup(db: Database, *, code: str) -> dict[str, Any]:
             "tenant_id": tenant_id}
 
 
+def _holdback_hours() -> int:
+    try:
+        return max(0, int(os.environ.get("FF_MERCHANT_HOLDBACK_HOURS", "24")))
+    except ValueError:
+        return 24
+
+
 def confirm_payment(db: Database, *, terminal_id: str, merchant_id: str,
                     tenant_id: str, amount_kobo: int) -> dict[str, Any]:
     if amount_kobo <= 0:
         raise HTTPException(status_code=422, detail="amount must be > 0")
     pid = f"pay_{secrets.token_hex(10)}"
+    # W5: settlement holdback — a fly-by-night merchant can't collect for an
+    # hour and vanish before settlement. Funds only become settleable after
+    # the holdback window (default 24h).
+    hold_until = (datetime.now(timezone.utc)
+                  + timedelta(hours=_holdback_hours())).isoformat()
     db.execute(
         "INSERT INTO ev_payment_intents (id, tenant_id, terminal_id,"
-        " merchant_id, amount_kobo) VALUES (:id, :t, :tm, :m, :a)",
+        " merchant_id, amount_kobo, holdback_until)"
+        " VALUES (:id, :t, :tm, :m, :a, :h)",
         {"id": pid, "t": tenant_id, "tm": terminal_id, "m": merchant_id,
-         "a": amount_kobo})
+         "a": amount_kobo, "h": hold_until})
     outbox.emit(db, tenant_id=tenant_id, event_type="payments.confirmed",
                 entity_id=pid, payload={"terminal_id": terminal_id,
                                         "merchant_id": merchant_id,
                                         "amount_kobo": amount_kobo})
-    return {"payment_id": pid, "status": "confirmed"}
+    return {"payment_id": pid, "status": "confirmed",
+            "settleable_after": hold_until}
+
+
+def settlement_ready(db: Database, *, tenant_id: str) -> dict[str, Any]:
+    """Confirmed payments past their holdback window, grouped by merchant —
+    this (not raw confirms) is what settlement may pay out."""
+    now = datetime.now(timezone.utc).isoformat()
+    rows = db.query(
+        "SELECT merchant_id, count(*) AS payments,"
+        " sum(amount_kobo) AS amount_kobo FROM ev_payment_intents"
+        " WHERE tenant_id = :t AND status = 'confirmed'"
+        " AND (holdback_until IS NULL OR holdback_until <= :now)"
+        " GROUP BY merchant_id", {"t": tenant_id, "now": now})
+    return {"as_of": now, "settleable": [dict(r) for r in rows]}
 
 
 def report_wrong_merchant(db: Database, *, terminal_id: str,
-                          merchant_id: str,
-                          tenant_id: str) -> dict[str, Any]:
+                          merchant_id: str, tenant_id: str,
+                          reporter_fp: str | None = None) -> dict[str, Any]:
     pid = f"pay_{secrets.token_hex(10)}"
     db.execute(
         "INSERT INTO ev_payment_intents (id, tenant_id, terminal_id,"
         " merchant_id, status) VALUES (:id, :t, :tm, :m,"
         " 'reported_wrong_merchant')",
         {"id": pid, "t": tenant_id, "tm": terminal_id, "m": merchant_id})
+    # W5: corroboration record — reports are anonymous by design, so we
+    # fingerprint the reporter (keyed HMAC of source) to stop one actor
+    # flooding a rival merchant with false swap reports.
+    db.execute(
+        "INSERT INTO ev_swap_reports (id, tenant_id, terminal_id,"
+        " merchant_id, reporter_fp, created_at)"
+        " VALUES (:id, :t, :tm, :m, :fp, :ts)",
+        {"id": f"rep_{secrets.token_hex(10)}", "t": tenant_id,
+         "tm": terminal_id, "m": merchant_id,
+         "fp": reporter_fp or "unknown",
+         "ts": datetime.now(timezone.utc).isoformat()})
     outbox.emit(db, tenant_id=tenant_id,
                 event_type="payments.wrong_merchant_report",
                 entity_id=terminal_id, payload={"merchant_id": merchant_id})
@@ -151,11 +191,20 @@ def report_wrong_merchant(db: Database, *, terminal_id: str,
 
 def swap_alerts(db: Database, *, tenant_id: str,
                 event_id: str) -> dict[str, Any]:
-    """Terminals with any wrong-merchant report at this event — the physical
-    QR-swap detector. One report = inspect the sticker now."""
+    """Terminals with wrong-merchant reports. Severity is corroborated:
+    reports from 2+ DISTINCT reporter fingerprints = 'confirmed' (inspect
+    and suspend now); a single source = 'unverified' (could be a rival
+    merchant's smear — inspect, but don't auto-suspend on it)."""
     rows = db.query(
-        "SELECT terminal_id, merchant_id, count(*) AS reports"
-        " FROM ev_payment_intents"
-        " WHERE tenant_id = :t AND status = 'reported_wrong_merchant'"
+        "SELECT terminal_id, merchant_id,"
+        " count(*) AS reports,"
+        " count(DISTINCT reporter_fp) AS distinct_reporters"
+        " FROM ev_swap_reports WHERE tenant_id = :t"
         " GROUP BY terminal_id, merchant_id", {"t": tenant_id})
-    return {"event_id": event_id, "swap_suspects": [dict(r) for r in rows]}
+    suspects = []
+    for r in rows:
+        d = dict(r)
+        d["severity"] = ("confirmed" if d["distinct_reporters"] >= 2
+                         else "unverified")
+        suspects.append(d)
+    return {"event_id": event_id, "swap_suspects": suspects}

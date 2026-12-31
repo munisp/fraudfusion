@@ -16,6 +16,68 @@ from fastapi import HTTPException
 
 from .db import Database
 from . import outbox
+from . import pii
+
+
+# ------------------------------------------------- device enrollment (W7)
+def enroll_device(db: Database, *, tenant_id: str, label: str,
+                  enrolled_by: str) -> dict[str, Any]:
+    """Register a gate device. Only enrolled, active devices may fetch the
+    signed offline manifest — a stolen phone or rogue laptop can't pull the
+    full valid-ticket roster anymore."""
+    did = f"dev_{secrets.token_hex(10)}"
+    db.execute(
+        "INSERT INTO ev_gate_devices (id, tenant_id, label, status,"
+        " enrolled_by, created_at) VALUES (:id, :t, :l, 'active', :e, :ts)",
+        {"id": did, "t": tenant_id, "l": label, "e": enrolled_by,
+         "ts": datetime.now(timezone.utc).isoformat()})
+    return {"device_id": did, "status": "active"}
+
+
+def set_device_status(db: Database, *, tenant_id: str, device_id: str,
+                      status: str) -> dict[str, Any]:
+    """suspend / wipe / reactivate a device (remote kill for lost phones)."""
+    if status not in ("active", "suspended", "wiped"):
+        raise HTTPException(status_code=422,
+                            detail="status must be active|suspended|wiped")
+    n = db.execute(
+        "UPDATE ev_gate_devices SET status = :s"
+        " WHERE id = :id AND tenant_id = :t",
+        {"s": status, "id": device_id, "t": tenant_id})
+    if not n:
+        raise HTTPException(status_code=404, detail="device not found")
+    return {"device_id": device_id, "status": status}
+
+
+def require_device(db: Database, *, tenant_id: str,
+                   device_id: str | None) -> None:
+    """Fail-closed device check for offline-pack downloads. Devices table
+    empty for the tenant = enrollment not adopted yet -> allow (explicit
+    opt-in, not silent weak default); once any device is enrolled, unknown
+    or non-active devices are refused."""
+    count = db.query_one(
+        "SELECT count(*) AS n FROM ev_gate_devices WHERE tenant_id = :t",
+        {"t": tenant_id})
+    if not count["n"]:
+        return
+    if not device_id:
+        raise HTTPException(
+            status_code=403,
+            detail="X-Device-Id required — gate devices must be enrolled")
+    row = db.query_one(
+        "SELECT status FROM ev_gate_devices"
+        " WHERE id = :id AND tenant_id = :t",
+        {"id": device_id, "t": tenant_id})
+    if not row:
+        raise HTTPException(status_code=403, detail="unknown device")
+    if row["status"] != "active":
+        raise HTTPException(
+            status_code=403,
+            detail=f"device is '{row['status']}' — manifest refused")
+    db.execute(
+        "UPDATE ev_gate_devices SET last_seen_at = :ts"
+        " WHERE id = :id",
+        {"ts": datetime.now(timezone.utc).isoformat(), "id": device_id})
 
 
 def _haversine_m(lat1: float, lng1: float, lat2: float,
@@ -98,7 +160,7 @@ def record_scans(db: Database, *, tenant_id: str, event_id: str,
              "tk": ticket["id"] if ticket else None, "g": gate_id,
              "st": staff_id, "sa": scanned_at, "c": client_id,
              "k": scan_type, "l": lane, "lat": lat, "lng": lng, "acc": acc,
-             "sn": staff_name, "sp": staff_phone})
+             "sn": staff_name, "sp": pii.pii_hash(staff_phone)})
 
         if geofenced and lat is not None and lng is not None:
             dist = _haversine_m(event["venue_lat"], event["venue_lng"],

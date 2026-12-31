@@ -69,6 +69,8 @@
   <label>Staff ID</label><input id="cfgStaff" value="staff-1">
   <label>Staff full name</label><input id="cfgName" placeholder="Adaeze Okafor">
   <label>Staff phone</label><input id="cfgPhone" type="tel" placeholder="+234…">
+  <label>Device ID (enrolled)</label><input id="cfgDevice" placeholder="dev_…">
+  <label>Identity token (ffid)</label><input id="cfgIdtoken" placeholder="ffid.…">
   <label>Location</label><input id="cfgGeo" readonly value="waiting for GPS…">
   <label>Event</label><select id="cfgEvent"></select>
   <button id="btnSave">Save &amp; close</button>
@@ -81,10 +83,11 @@ const cfg = JSON.parse(localStorage.getItem("ff_gate_cfg") || "{}");
 const queue = JSON.parse(localStorage.getItem("ff_gate_queue") || "[]");
 const admittedLocal = new Set(JSON.parse(localStorage.getItem("ff_gate_admitted") || "[]"));
 let offlinePack = JSON.parse(localStorage.getItem("ff_gate_pack") || "null");
+let pinnedKeys = JSON.parse(localStorage.getItem("ff_gate_pinned_keys") || "[]");
 let counts = { admit: 0, deny: 0 };
 let detector = null, scanning = false, lastCode = "", lastAt = 0;
 
-["cfgBase","cfgToken","cfgTenant","cfgGate","cfgStaff","cfgName","cfgPhone"].forEach(k => {
+["cfgBase","cfgToken","cfgTenant","cfgGate","cfgStaff","cfgName","cfgPhone","cfgDevice","cfgIdtoken"].forEach(k => {
   if (cfg[k]) $(k).value = cfg[k];
 });
 
@@ -102,10 +105,13 @@ if (navigator.geolocation) {
 if (!cfg.base) $("cfgBase").value = location.origin;
 
 function headers() {
-  return { "Content-Type": "application/json",
-           "X-Internal-Token": cfg.token || "",
-           "X-Tenant-ID": cfg.tenant || "",
-           "X-Staff-Id": cfg.staff || "staff-1" };
+  const h = { "Content-Type": "application/json",
+              "X-Internal-Token": cfg.token || "",
+              "X-Tenant-ID": cfg.tenant || "",
+              "X-Staff-Id": cfg.staff || "staff-1" };
+  if (cfg.device) h["X-Device-Id"] = cfg.device;   // W7 device enrollment
+  if (cfg.idtoken) h["Authorization"] = "Bearer " + cfg.idtoken; // W1 verified identity
+  return h;
 }
 function base() { return (cfg.base || location.origin).replace(/\/$/, ""); }
 
@@ -113,6 +119,7 @@ function persist() {
   localStorage.setItem("ff_gate_cfg", JSON.stringify(cfg));
   localStorage.setItem("ff_gate_queue", JSON.stringify(queue));
   localStorage.setItem("ff_gate_pack", JSON.stringify(offlinePack));
+  localStorage.setItem("ff_gate_pinned_keys", JSON.stringify(pinnedKeys));
   localStorage.setItem("ff_gate_admitted",
     JSON.stringify([...admittedLocal].slice(-5000)));
 }
@@ -307,6 +314,7 @@ $("btnSave").onclick = () => {
   cfg.tenant = $("cfgTenant").value; cfg.gate = $("cfgGate").value;
   cfg.staff = $("cfgStaff").value; cfg.name = $("cfgName").value;
   cfg.phone = $("cfgPhone").value;
+  cfg.device = $("cfgDevice").value; cfg.idtoken = $("cfgIdtoken").value;
   cfg.event = $("cfgEvent").value || cfg.event;
   persist(); $("setup").style.display = "none"; setNet();
 };
@@ -316,7 +324,22 @@ $("btnPack").onclick = async () => {
     const [keys, manifest] = await Promise.all([
       fetch(base() + "/v1/keys/public", { headers: headers() }).then(r => r.json()),
       fetch(base() + `/v1/events/${cfg.event}/manifest`, { headers: headers() }).then(r => r.json())]);
-    offlinePack = { keys: keys.keys || [], manifest, at: Date.now() };
+    // W7: key pinning — once we've seen a key set, a later pack signed by
+    // an UNKNOWN key (compromised route, hostile venue Wi-Fi) is refused
+    // instead of silently re-anchoring trust. Revoked keys never verify.
+    const fresh = (keys.keys || []).filter(k => k.status !== "revoked");
+    if (pinnedKeys.length) {
+      const known = new Set(pinnedKeys.map(k => k.key_id));
+      const unknown = fresh.filter(k => !known.has(k.key_id));
+      const stillPinned = pinnedKeys.filter(k => fresh.some(f => f.key_id === k.key_id));
+      if (!stillPinned.length || (unknown.length && !stillPinned.length)) {
+        alert("REFUSED: offline pack offers no previously pinned key — possible manifest poisoning. Re-enroll this device with an admin.");
+        return;
+      }
+      // accept rotation: new keys are trusted only alongside a pinned one
+    }
+    pinnedKeys = fresh.map(k => ({ key_id: k.key_id, public_key: k.public_key }));
+    offlinePack = { keys: fresh, manifest, at: Date.now() };
     persist(); alert("Offline pack ready — gate works without network now.");
   } catch (e) { alert("Download failed: " + e.message); }
 };

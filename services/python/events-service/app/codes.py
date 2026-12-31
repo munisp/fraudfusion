@@ -87,6 +87,25 @@ def rotate_key(db: Database, *, tenant_id: str) -> dict[str, Any]:
             "public_key": row["public_key"], "rotated": True}
 
 
+def revoke_key(db: Database, *, tenant_id: str, key_id: str) -> dict:
+    """Emergency revocation (Round 60 W2): a compromised key is killed
+    outright — every code it ever signed fails verification from now on.
+    Unlike rotation (retired keys keep verifying), revocation is the
+    break-glass path: use it when the private key may be in attacker
+    hands, then re-issue affected codes under the active key."""
+    row = db.query_one(
+        "SELECT status FROM iv_signing_keys WHERE id = :k"
+        " AND tenant_id = :t", {"k": key_id, "t": tenant_id})
+    if not row:
+        raise HTTPException(status_code=404, detail="key not found")
+    if row["status"] == "revoked":
+        return {"key_id": key_id, "status": "revoked", "replayed": True}
+    db.execute(
+        "UPDATE iv_signing_keys SET status = 'revoked'"
+        " WHERE id = :k AND tenant_id = :t", {"k": key_id, "t": tenant_id})
+    return {"key_id": key_id, "status": "revoked", "replayed": False}
+
+
 def public_keys(db: Database, *, tenant_id: str) -> dict[str, Any]:
     """All verification keys (active + retired) for offline gate apps."""
     rows = db.query(
@@ -182,6 +201,10 @@ def verify_code(db: Database, *, tenant_id: str,
     if not key:
         return {"signature": "invalid", "verdict": "reject",
                 "detail": "unknown signing key"}
+    if key["status"] == "revoked":
+        return {"signature": "invalid", "verdict": "reject",
+                "detail": "signing key revoked — treat every code it"
+                          " signed as suspect until re-issued"}
     from cryptography.hazmat.primitives.asymmetric.ed25519 import (
         Ed25519PublicKey)
     try:

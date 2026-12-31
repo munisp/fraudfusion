@@ -57,6 +57,9 @@ from . import rings as rings_mod
 from . import forecast as forecast_mod
 from . import innovations as innov_mod
 from . import payments as payments_mod
+from . import identity as identity_mod
+from . import ratelimit as ratelimit_mod
+from . import pii as pii_mod
 from . import tickets as tickets_mod
 from . import transfers as transfers_mod
 from . import vendors as vendors_mod
@@ -83,12 +86,39 @@ def _tenant(x_tenant_id: Optional[str] = Header(default=None)) -> str:
     return t
 
 
+def _identity_claims(authorization: Optional[str],
+                     tenant_id: Optional[str]) -> Optional[dict]:
+    """Verified identity from an ffid bearer token, if presented."""
+    if not authorization or not authorization.startswith("Bearer ffid."):
+        return None
+    claims = identity_mod.verify_token(authorization[7:],
+                                       tenant_id=tenant_id or "")
+    return claims
+
+
 def _privileged(
         x_staff_id: Optional[str] = Header(default=None),
-        x_staff_role: Optional[str] = Header(default=None)) -> str:
+        x_staff_role: Optional[str] = Header(default=None),
+        authorization: Optional[str] = Header(default=None),
+        x_tenant_id: Optional[str] = Header(default=None)) -> str:
     """Privileged actions (imports, dual-control decisions, workflow runs,
-    analytics publishing) require a manager/admin role header. This is the
-    pre-Permify enforcement layer: deny by default, honest about the seam."""
+    analytics publishing) require a manager/admin role. Round 60: the role
+    comes from a VERIFIED identity token (Bearer ffid.…) — raw X-Staff-Role
+    headers are honoured only when FF_DEV_HEADER_AUTH=1 (tests/local dev),
+    so a route that ever bypasses the gateway no longer hands admin to
+    anyone who can set a header."""
+    claims = _identity_claims(authorization, x_tenant_id)
+    if claims is not None:
+        if claims["role"] not in ("manager", "admin"):
+            raise HTTPException(
+                status_code=403,
+                detail="privileged action requires staff role manager|admin")
+        return claims["staff_id"]
+    if not identity_mod.header_auth_allowed():
+        raise HTTPException(
+            status_code=403,
+            detail="header-based staff identity disabled — present a"
+                   " Bearer ffid identity token (POST /v1/identity/token)")
     if not x_staff_id:
         raise HTTPException(status_code=400, detail="X-Staff-Id required")
     if (x_staff_role or "").lower() not in ("manager", "admin"):
@@ -98,7 +128,17 @@ def _privileged(
     return x_staff_id
 
 
-def _staff(x_staff_id: Optional[str] = Header(default=None)) -> str:
+def _staff(x_staff_id: Optional[str] = Header(default=None),
+           authorization: Optional[str] = Header(default=None),
+           x_tenant_id: Optional[str] = Header(default=None)) -> str:
+    claims = _identity_claims(authorization, x_tenant_id)
+    if claims is not None:
+        return claims["staff_id"]
+    if not identity_mod.header_auth_allowed():
+        raise HTTPException(
+            status_code=403,
+            detail="header-based staff identity disabled — present a"
+                   " Bearer ffid identity token (POST /v1/identity/token)")
     s = (x_staff_id or "").strip()
     if not s:
         raise HTTPException(status_code=400, detail="X-Staff-Id required")
@@ -1370,7 +1410,12 @@ def create_app() -> FastAPI:
 
     @app.get("/v1/events/{event_id}/manifest", dependencies=deps)
     def gate_manifest(event_id: str, tenant_id: str = Depends(_tenant),
+                      x_device_id: Optional[str] = Header(default=None),
                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        # W7: once a tenant has enrolled devices, the offline roster only
+        # ships to known, active devices.
+        gate_mod.require_device(db, tenant_id=tenant_id,
+                                device_id=x_device_id)
         return fortify_mod.gate_manifest(db, tenant_id=tenant_id,
                                          event_id=event_id)
 
@@ -1769,13 +1814,15 @@ def create_app() -> FastAPI:
     # -- Round 58: public verdict page ----------------------------------------
 
     @app.get("/v1/public/verify")
-    def public_verify(code: str,
+    def public_verify(code: str, request: Request,
                       db: Database = Depends(get_db)) -> dict[str, Any]:
         """Public, read-only verdict oracle for anyone who scans a ticket
         QR with a generic browser. The tenant is taken from the signed
         payload itself; a forged payload fails signature verification, so
-        the lookup can never be steered by attacker input. Rate limiting is
-        the edge/gateway's job; the page at /verify renders the verdict."""
+        the lookup can never be steered by attacker input. Rate limited
+        in-process (R60 W4) so the oracle can't be used for mass
+        enumeration of valid codes."""
+        ratelimit_mod.check(request, "verify")
         try:
             _, body, _ = code.split(".")
             payload = json.loads(codes_mod._b64d(body))
@@ -1785,7 +1832,8 @@ def create_app() -> FastAPI:
         return codes_mod.verify_code(db, tenant_id=tenant, code=code)
 
     @app.get("/verify", include_in_schema=False)
-    def verify_page() -> Any:
+    def verify_page(request: Request) -> Any:
+        ratelimit_mod.check(request, "verify")
         from pathlib import Path
         from fastapi.responses import HTMLResponse
         html = (Path(__file__).parent / "verify_page.html").read_text()
@@ -1816,13 +1864,15 @@ def create_app() -> FastAPI:
                                              terminal_id=terminal_id)
 
     @app.get("/v1/public/pay")
-    def public_pay(code: str,
+    def public_pay(code: str, request: Request,
                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        ratelimit_mod.check(request, "pay")
         return payments_mod.public_payee_lookup(db, code=code)
 
     @app.post("/v1/public/pay/confirm")
-    def public_pay_confirm(body: dict,
+    def public_pay_confirm(body: dict, request: Request,
                            db: Database = Depends(get_db)) -> dict[str, Any]:
+        ratelimit_mod.check(request, "pay")
         return payments_mod.confirm_payment(
             db, terminal_id=str(body.get("terminal_id", "")),
             merchant_id=str(body.get("merchant_id", "")),
@@ -1830,12 +1880,20 @@ def create_app() -> FastAPI:
             amount_kobo=int(body.get("amount_kobo", 0)))
 
     @app.post("/v1/public/pay/report-wrong-merchant")
-    def public_pay_report(body: dict,
+    def public_pay_report(body: dict, request: Request,
                           db: Database = Depends(get_db)) -> dict[str, Any]:
+        ratelimit_mod.check(request, "pay")
+        # W5: keyed fingerprint of the reporter's source — corroboration is
+        # counted across DISTINCT sources, so one actor can't smear a
+        # merchant with a flood of reports.
+        fp = pii_mod.pii_hash(
+            ratelimit_mod.client_ip(request) + "|"
+            + (request.headers.get("user-agent") or ""))
         return payments_mod.report_wrong_merchant(
             db, terminal_id=str(body.get("terminal_id", "")),
             merchant_id=str(body.get("merchant_id", "")),
-            tenant_id=str(body.get("tenant_id", "")))
+            tenant_id=str(body.get("tenant_id", "")),
+            reporter_fp=fp)
 
     @app.get("/v1/events/{event_id}/swap-alerts", dependencies=deps)
     def swap_alerts(event_id: str, tenant_id: str = Depends(_tenant),
@@ -1844,10 +1902,61 @@ def create_app() -> FastAPI:
                                         event_id=event_id)
 
     @app.get("/pay", include_in_schema=False)
-    def pay_page() -> Any:
+    def pay_page(request: Request) -> Any:
+        ratelimit_mod.check(request, "pay")
         from pathlib import Path
         from fastapi.responses import HTMLResponse
         html = (Path(__file__).parent / "pay_page.html").read_text()
         return HTMLResponse(html)
+
+    # -- Round 60: security hardening ----------------------------------------
+
+    @app.post("/v1/identity/token", dependencies=deps)
+    def identity_token(body: dict,
+                       tenant_id: str = Depends(_tenant)) -> dict[str, Any]:
+        """Issue a signed staff identity token (W1). Gated by the internal
+        service token — this is the bootstrap seam the SSO/IdP integration
+        will replace; it never self-mints without the service credential."""
+        tok = identity_mod.issue_token(
+            staff_id=str(body.get("staff_id", "")),
+            role=str(body.get("role", "staff")),
+            tenant_id=tenant_id,
+            ttl_seconds=int(body.get("ttl_seconds", 8 * 3600)))
+        return {"identity_token": tok, "token_type": "Bearer"}
+
+    @app.post("/v1/keys/{key_id}:revoke", dependencies=deps)
+    def key_revoke(key_id: str, tenant_id: str = Depends(_tenant),
+                   staff_id: str = Depends(_privileged),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return codes_mod.revoke_key(db, tenant_id=tenant_id, key_id=key_id)
+
+    @app.get("/v1/outbox/verify-chain", dependencies=deps)
+    def outbox_verify_chain(staff_id: str = Depends(_privileged),
+                            db: Database = Depends(get_db)
+                            ) -> dict[str, Any]:
+        return outbox_mod.verify_chain(db)
+
+    @app.get("/v1/settlement/ready", dependencies=deps)
+    def settlement_ready(tenant_id: str = Depends(_tenant),
+                         staff_id: str = Depends(_privileged),
+                         db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payments_mod.settlement_ready(db, tenant_id=tenant_id)
+
+    @app.post("/v1/gate/devices", dependencies=deps)
+    def gate_device_enroll(body: dict, tenant_id: str = Depends(_tenant),
+                           staff_id: str = Depends(_privileged),
+                           db: Database = Depends(get_db)) -> dict[str, Any]:
+        return gate_mod.enroll_device(
+            db, tenant_id=tenant_id, label=str(body.get("label", "")),
+            enrolled_by=staff_id)
+
+    @app.post("/v1/gate/devices/{device_id}:status", dependencies=deps)
+    def gate_device_status(device_id: str, body: dict,
+                           tenant_id: str = Depends(_tenant),
+                           staff_id: str = Depends(_privileged),
+                           db: Database = Depends(get_db)) -> dict[str, Any]:
+        return gate_mod.set_device_status(
+            db, tenant_id=tenant_id, device_id=device_id,
+            status=str(body.get("status", "")))
 
     return app

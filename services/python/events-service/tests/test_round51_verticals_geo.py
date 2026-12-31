@@ -63,7 +63,11 @@ class TestGateGeoMetadata:
             " FROM ev_gate_scans WHERE client_scan_id = 'geo-scan-1'")
         assert abs(row["latitude"] - 6.5244) < 0.0001
         assert row["staff_name"] == "Adaeze Okafor"
-        assert row["staff_phone"] == "+2348012345678"
+        # Round 60 (W6): phone numbers are stored as keyed HMAC hashes —
+        # never raw, never bare-sha256 (dictionary-attackable).
+        from app.pii import pii_hash
+        assert row["staff_phone"] == pii_hash("+2348012345678")
+        assert row["staff_phone"] != "+2348012345678"
 
     def test_geofence_anomaly_raised(self, client):
         ev_id, tid = self._event_sold(client, venue_lat=6.5244,
