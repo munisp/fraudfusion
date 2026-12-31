@@ -112,6 +112,19 @@ services:
       postgres: {condition: service_healthy}
     ports: ["8700:8700"]
 
+  events-service:
+    # Events & Commerce Integrity vertical (Rounds 38-43): ticketing, gate
+    # reconciliation, vendor payments, escrow, product auth, whistleblowing,
+    # evidence bundles, payroll/procurement/titles/aid/credentials verticals,
+    # cross-vertical network, registry adapters, scheme watch.
+    build: ../services/python/events-service
+    environment:
+      <<: *common
+      INTERNAL_API_TOKEN: ${FRAUDFUSION_INTERNAL_TOKEN:?set FRAUDFUSION_INTERNAL_TOKEN}
+    depends_on:
+      postgres: {condition: service_healthy}
+    ports: ["8950:8950"]
+
   fraud-signals:
     build: ../services/python/fraud-signals
     environment: *common

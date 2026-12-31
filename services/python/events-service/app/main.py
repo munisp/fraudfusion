@@ -1100,3 +1100,7 @@ def create_app() -> FastAPI:
                                          name=body.name)
 
     return app
+
+
+# Module-level application object for uvicorn/gunicorn (`app.main:app`).
+app = create_app()
