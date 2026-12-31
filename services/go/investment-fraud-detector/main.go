@@ -1,24 +1,109 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/csv"
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/go-redis/redis/v8"
 	_ "github.com/lib/pq"
+	"github.com/munisp/fraudfusion/services/go/authcommon"
 )
 
 var (
 	db          *sql.DB
 	redisClient *redis.Client
 )
+
+// secRegistryBreaker protects the SEC Nigeria registry dependency (the
+// seeded DB table). After 5 consecutive failures the breaker opens for 30s
+// and lookups fail fast (503 dependency_degraded) instead of stacking
+// queries against a struggling database.
+var secRegistryBreaker = authcommon.NewBreaker("sec-registry")
+
+// secFileRegistry holds the SEC Nigeria licensee registry loaded from a CSV
+// file (SEC_REGISTRY_CSV or POST /sec/registry/import). When non-nil it is
+// the authoritative source and responses report registry_source=file.
+var secFileRegistry atomic.Pointer[map[string]secRegistryEntry]
+
+type secRegistryEntry struct {
+	Name               string
+	PromoterID         string
+	RegistrationNumber string
+	EntityType         string
+}
+
+// registrySource reports which registry backing is active: "file" (a real
+// SEC Nigeria licensee CSV was loaded) or "seed" (the bundled sample table).
+func registrySource() string {
+	if secFileRegistry.Load() != nil {
+		return "file"
+	}
+	return "seed"
+}
+
+// loadSECRegistryCSV parses a SEC Nigeria licensee CSV with a header row
+// containing at least a "name" column; optional columns: promoter_id,
+// registration_number, entity_type. Fail-closed: any structural error
+// rejects the whole file — a partial registry is worse than none.
+func loadSECRegistryCSV(r io.Reader) (map[string]secRegistryEntry, error) {
+	reader := csv.NewReader(r)
+	reader.TrimLeadingSpace = true
+	header, err := reader.Read()
+	if err != nil {
+		return nil, fmt.Errorf("read CSV header: %w", err)
+	}
+	columns := map[string]int{}
+	for i, col := range header {
+		columns[strings.ToLower(strings.TrimSpace(col))] = i
+	}
+	nameIdx, ok := columns["name"]
+	if !ok {
+		return nil, fmt.Errorf("CSV must have a 'name' column, got %v", header)
+	}
+	entries := make(map[string]secRegistryEntry)
+	line := 1
+	for {
+		record, err := reader.Read()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		line++
+		if err != nil {
+			return nil, fmt.Errorf("CSV line %d: %w", line, err)
+		}
+		if nameIdx >= len(record) || strings.TrimSpace(record[nameIdx]) == "" {
+			return nil, fmt.Errorf("CSV line %d: empty name", line)
+		}
+		entry := secRegistryEntry{Name: strings.TrimSpace(record[nameIdx])}
+		if idx, ok := columns["promoter_id"]; ok && idx < len(record) {
+			entry.PromoterID = strings.TrimSpace(record[idx])
+		}
+		if idx, ok := columns["registration_number"]; ok && idx < len(record) {
+			entry.RegistrationNumber = strings.TrimSpace(record[idx])
+		}
+		if idx, ok := columns["entity_type"]; ok && idx < len(record) {
+			entry.EntityType = strings.TrimSpace(record[idx])
+		}
+		entries[strings.ToLower(entry.Name)] = entry
+	}
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("CSV contained no licensee rows")
+	}
+	return entries, nil
+}
 
 type InvestmentScheme struct {
 	ID              string    `json:"id"`
@@ -44,23 +129,23 @@ type InvestmentAnalysis struct {
 }
 
 type InvestorVerification struct {
-	InvestorID      string  `json:"investor_id"`
-	SchemeID        string  `json:"scheme_id"`
-	InvestmentAmount float64 `json:"investment_amount"`
-	Verified        bool    `json:"verified"`
-	RiskScore       int     `json:"risk_score"`
-	Warnings        []string `json:"warnings"`
+	InvestorID       string   `json:"investor_id"`
+	SchemeID         string   `json:"scheme_id"`
+	InvestmentAmount float64  `json:"investment_amount"`
+	Verified         bool     `json:"verified"`
+	RiskScore        int      `json:"risk_score"`
+	Warnings         []string `json:"warnings"`
 }
 
 type PonziIndicators struct {
-	SchemeID              string  `json:"scheme_id"`
-	UnrealisticReturns    bool    `json:"unrealistic_returns"`
-	PyramidStructure      bool    `json:"pyramid_structure"`
-	LackOfTransparency    bool    `json:"lack_of_transparency"`
-	PressureToRecruit     bool    `json:"pressure_to_recruit"`
-	NoSECRegistration     bool    `json:"no_sec_registration"`
-	SuspiciousPayments    bool    `json:"suspicious_payments"`
-	PonziProbability      float64 `json:"ponzi_probability"`
+	SchemeID           string  `json:"scheme_id"`
+	UnrealisticReturns bool    `json:"unrealistic_returns"`
+	PyramidStructure   bool    `json:"pyramid_structure"`
+	LackOfTransparency bool    `json:"lack_of_transparency"`
+	PressureToRecruit  bool    `json:"pressure_to_recruit"`
+	NoSECRegistration  bool    `json:"no_sec_registration"`
+	SuspiciousPayments bool    `json:"suspicious_payments"`
+	PonziProbability   float64 `json:"ponzi_probability"`
 }
 
 func main() {
@@ -72,12 +157,32 @@ func main() {
 	initRedis()
 	defer redisClient.Close()
 
+	// SEC Nigeria registry: when SEC_REGISTRY_CSV is configured the licensee
+	// CSV MUST load — a configured-but-unreadable registry fails closed at
+	// startup rather than silently falling back to the sample seed data.
+	if path := strings.TrimSpace(os.Getenv("SEC_REGISTRY_CSV")); path != "" {
+		file, err := os.Open(path)
+		if err != nil {
+			log.Fatalf("SEC_REGISTRY_CSV %s unreadable (fail-closed): %v", path, err)
+		}
+		entries, err := loadSECRegistryCSV(file)
+		file.Close()
+		if err != nil {
+			log.Fatalf("SEC_REGISTRY_CSV %s invalid (fail-closed): %v", path, err)
+		}
+		secFileRegistry.Store(&entries)
+		log.Printf("SEC Nigeria registry loaded from %s: %d licensees (registry_source=file)", path, len(entries))
+	} else {
+		log.Printf("SEC_REGISTRY_CSV not configured: using bundled SAMPLE registry seed (registry_source=seed); sync the full SEC Nigeria register for production (see SEC_REGISTRY_SYNC.md)")
+	}
+
 	// Initialize Gin router
 	r := gin.Default()
 
 	// Middleware
 	r.Use(corsMiddleware())
 	r.Use(authMiddleware())
+	r.Use(tenantBindingMiddleware())
 
 	// Routes
 	api := r.Group("/api/v1/investment-fraud")
@@ -94,7 +199,7 @@ func main() {
 
 		// Investor protection
 		api.POST("/investors/verify", verifyInvestor)
-		api.POST("/investors/warn", warnInvestor)
+		api.POST("/investors/warn", requireRole("fraud_analyst", "admin"), warnInvestor)
 		api.GET("/investors/:id/investments", getInvestorPortfolio)
 
 		// Securities fraud
@@ -108,7 +213,8 @@ func main() {
 
 		// Regulatory compliance
 		api.POST("/sec/check-compliance", checkSECCompliance)
-		api.POST("/sec/file-report", fileSECReport)
+		api.POST("/sec/file-report", requireRole("compliance_officer", "admin"), fileSECReport)
+		api.POST("/sec/registry/import", requireRole("compliance_officer", "admin"), importSECRegistry)
 
 		// Reporting
 		api.GET("/reports/daily", getDailyReport)
@@ -125,9 +231,18 @@ func main() {
 	}
 
 	log.Printf("Investment Fraud Detector Service starting on port %s", port)
-	if err := r.Run(":" + port); err != nil {
+		server := &http.Server{
+		Addr:              ":" + port,
+		Handler:           r,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	if err := server.ListenAndServe(); err != nil {
 		log.Fatal("Failed to start server:", err)
 	}
+
 }
 
 func analyzeInvestmentScheme(c *gin.Context) {
@@ -190,9 +305,16 @@ func performSchemeAnalysis(scheme *InvestmentScheme) *InvestmentAnalysis {
 		redFlags = append(redFlags, "Extremely unrealistic returns - likely Ponzi")
 	}
 
-	// Check SEC registration
-	secRegistered := checkSECRegistration(scheme.Name, scheme.PromoterId)
-	if !secRegistered {
+	// Check SEC registration against the real registered-entities table.
+	secRegistered, secErr := checkSECRegistration(scheme.Name, scheme.PromoterId)
+	if secErr != nil {
+		// Registry unavailable: do NOT apply the full "not registered"
+		// penalty (that was the fail-closed +35 defect). Apply a small caution
+		// score and force manual verification instead.
+		log.Printf("SEC registry lookup failed for scheme %s: %v", scheme.ID, secErr)
+		riskScore += 10
+		redFlags = append(redFlags, "SEC registration could not be verified - registry unavailable, manual verification required")
+	} else if !secRegistered {
 		riskScore += 35
 		redFlags = append(redFlags, "Not registered with SEC Nigeria")
 	}
@@ -264,21 +386,42 @@ func performSchemeAnalysis(scheme *InvestmentScheme) *InvestmentAnalysis {
 	}
 }
 
-func checkSECRegistration(schemeName, promoterId string) bool {
-	// Check database for SEC registration
-	var registered bool
-	err := db.QueryRow(`
-		SELECT EXISTS(
-			SELECT 1 FROM sec_registered_entities
-			WHERE name = $1 OR promoter_id = $2
-		)
-	`, schemeName, promoterId).Scan(&registered)
-
-	if err != nil {
-		return false
+// checkSECRegistration verifies an entity against the SEC Nigeria registry.
+// Source precedence: a loaded licensee CSV file (registry_source=file) wins;
+// otherwise the seeded DB table (registry_source=seed) is queried through
+// the sec-registry circuit breaker. The error is returned so callers can
+// distinguish "definitively not registered" from "registry unavailable".
+func checkSECRegistration(schemeName, promoterId string) (bool, error) {
+	if fileRegistryPtr := secFileRegistry.Load(); fileRegistryPtr != nil {
+		fileRegistry := *fileRegistryPtr
+		if _, found := fileRegistry[strings.ToLower(strings.TrimSpace(schemeName))]; found {
+			return true, nil
+		}
+		if promoterId != "" {
+			for _, entry := range fileRegistry {
+				if entry.PromoterID == promoterId {
+					return true, nil
+				}
+			}
+		}
+		return false, nil
 	}
-
-	return registered
+	if db == nil {
+		return false, fmt.Errorf("database not initialized")
+	}
+	var registered bool
+	err := secRegistryBreaker.Execute(func() error {
+		return db.QueryRow(`
+			SELECT EXISTS(
+				SELECT 1 FROM sec_registered_entities
+				WHERE LOWER(name) = LOWER($1) OR ($2 <> '' AND promoter_id = $2)
+			)
+		`, schemeName, promoterId).Scan(&registered)
+	})
+	if err != nil {
+		return false, fmt.Errorf("SEC registry lookup: %w", err)
+	}
+	return registered, nil
 }
 
 func checkPromoterHistory(promoterId string) int {
@@ -377,8 +520,14 @@ func calculatePonziIndicators(schemeID string) *PonziIndicators {
 	// Check recruitment pressure
 	indicators.PressureToRecruit = checkRecruitmentPressure(&scheme)
 
-	// Check SEC registration
-	indicators.NoSECRegistration = !checkSECRegistration(scheme.Name, scheme.PromoterId)
+	// Check SEC registration (registry unavailable → unknown, not "unregistered")
+	secRegistered, secErr := checkSECRegistration(scheme.Name, scheme.PromoterId)
+	if secErr != nil {
+		log.Printf("SEC registry lookup failed for scheme %s: %v", schemeID, secErr)
+		indicators.NoSECRegistration = false
+	} else {
+		indicators.NoSECRegistration = !secRegistered
+	}
 
 	// Check payment patterns
 	indicators.SuspiciousPayments = checkPaymentPatterns(schemeID)
@@ -532,12 +681,56 @@ func verifySECRegistration(c *gin.Context) {
 		return
 	}
 
-	registered := checkSECRegistration(req.EntityName, "")
+	registered, err := checkSECRegistration(req.EntityName, "")
+	if err != nil {
+		log.Printf("SEC registry lookup failed: %v", err)
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error":               "SEC registry unavailable",
+			"disposition":         "manual_review",
+			"dependency_degraded": true,
+			"registry_source":     registrySource(),
+		})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"entity_name":    req.EntityName,
-		"sec_registered": registered,
-		"verified":       registered,
+		"entity_name":     req.EntityName,
+		"sec_registered":  registered,
+		"verified":        registered,
+		"registry_source": registrySource(),
+	})
+}
+
+// importSECRegistry loads a real SEC Nigeria licensee CSV (raw CSV request
+// body) into the in-memory file registry, and persists it to
+// SEC_REGISTRY_CSV when that path is configured so a restart reloads it.
+// Fail-closed: malformed CSV rejects the whole import; the previous
+// registry stays active.
+func importSECRegistry(c *gin.Context) {
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, 8<<20))
+	if err != nil || len(body) == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "CSV body required"})
+		return
+	}
+	entries, err := loadSECRegistryCSV(bytes.NewReader(body))
+	if err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("invalid SEC licensee CSV: %v", err)})
+		return
+	}
+	secFileRegistry.Store(&entries)
+	persisted := false
+	if path := strings.TrimSpace(os.Getenv("SEC_REGISTRY_CSV")); path != "" {
+		if err := os.WriteFile(path, body, 0o600); err != nil {
+			log.Printf("SEC registry CSV persist to %s failed (in-memory only): %v", path, err)
+		} else {
+			persisted = true
+		}
+	}
+	log.Printf("SEC Nigeria registry imported from CSV: %d licensees (persisted=%t)", len(entries), persisted)
+	c.JSON(http.StatusOK, gin.H{
+		"imported":        len(entries),
+		"persisted":       persisted,
+		"registry_source": registrySource(),
 	})
 }
 
@@ -627,13 +820,13 @@ func getTrendingScams(c *gin.Context) {
 			"name":        "Forex trading scams",
 			"description": "Unregulated forex trading platforms",
 			"victims":     180,
-			"total_loss":   95000000,
+			"total_loss":  95000000,
 		},
 		{
 			"name":        "Real estate Ponzi",
 			"description": "Fake property investment schemes",
 			"victims":     120,
-			"total_loss":   200000000,
+			"total_loss":  200000000,
 		},
 	}
 
@@ -681,22 +874,41 @@ func checkSECCompliance(c *gin.Context) {
 		return
 	}
 
-	compliance := map[string]bool{
-		"sec_registered":     false,
-		"license_valid":      false,
-		"annual_report_filed": false,
-		"audit_completed":    false,
+	// sec_registered is checked against the actual configured registry
+	// (file CSV or seed table). The remaining items have no real data source
+	// yet and stay false (unknown), so "compliant" remains false until
+	// license/audit feeds exist — no fake compliance claims.
+	var schemeName string
+	if err := db.QueryRow(`SELECT name FROM investment_schemes WHERE id = $1`, req.SchemeID).Scan(&schemeName); err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "investment scheme not found"})
+		return
+	}
+	secRegistered, secErr := checkSECRegistration(schemeName, "")
+	if secErr != nil {
+		log.Printf("SEC registry lookup failed for compliance check: %v", secErr)
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"error":               "SEC registry unavailable",
+			"disposition":         "manual_review",
+			"dependency_degraded": true,
+			"registry_source":     registrySource(),
+		})
+		return
 	}
 
-	// Check compliance items
-	// (Simplified - would check actual SEC database)
+	compliance := map[string]bool{
+		"sec_registered":      secRegistered,
+		"license_valid":       false,
+		"annual_report_filed": false,
+		"audit_completed":     false,
+	}
 
 	compliant := compliance["sec_registered"] && compliance["license_valid"]
 
 	c.JSON(http.StatusOK, gin.H{
-		"scheme_id":  req.SchemeID,
-		"compliant":  compliant,
-		"compliance": compliance,
+		"scheme_id":       req.SchemeID,
+		"compliant":       compliant,
+		"compliance":      compliance,
+		"registry_source": registrySource(),
 	})
 }
 
@@ -748,15 +960,89 @@ func getInvestorPortfolio(c *gin.Context) {
 }
 
 func getDailyReport(c *gin.Context) {
+	if db == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "database not initialized"})
+		return
+	}
+	date := c.DefaultQuery("date", time.Now().Format("2006-01-02"))
+
+	var schemesAnalyzed, ponziDetected, secRegistered int
+	var avgRisk sql.NullFloat64
+	err := db.QueryRow(`
+		SELECT COUNT(*),
+			SUM(CASE WHEN is_ponzi THEN 1 ELSE 0 END),
+			SUM(CASE WHEN sec_registered THEN 1 ELSE 0 END),
+			AVG(risk_score)
+		FROM investment_schemes
+		WHERE DATE(created_at) = $1
+	`, date).Scan(&schemesAnalyzed, &ponziDetected, &secRegistered, &avgRisk)
+	if err != nil {
+		log.Printf("daily report query failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to compute daily report"})
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"date":            time.Now().Format("2006-01-02"),
-		"schemes_analyzed": 0,
-		"ponzi_detected":  0,
+		"date":             date,
+		"schemes_analyzed": schemesAnalyzed,
+		"ponzi_detected":   ponziDetected,
+		"sec_registered":   secRegistered,
+		"avg_risk_score":   avgRisk.Float64,
 	})
 }
 
 func getFlaggedSchemes(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"flagged_schemes": []gin.H{}})
+	if db == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "database not initialized"})
+		return
+	}
+	rows, err := db.Query(`
+		SELECT id, name, promoter_id, promised_returns, risk_score, risk_level, is_ponzi, sec_registered, created_at
+		FROM investment_schemes
+		WHERE is_ponzi = true OR risk_score >= 60
+		ORDER BY risk_score DESC
+		LIMIT 100
+	`)
+	if err != nil {
+		log.Printf("flagged schemes query failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to list flagged schemes"})
+		return
+	}
+	defer rows.Close()
+
+	schemes := []gin.H{}
+	for rows.Next() {
+		var id, name, promoterId, riskLevel string
+		var promisedReturns float64
+		var riskScore int
+		var isPonzi, secRegistered bool
+		var createdAt time.Time
+		if err := rows.Scan(&id, &name, &promoterId, &promisedReturns, &riskScore, &riskLevel, &isPonzi, &secRegistered, &createdAt); err != nil {
+			log.Printf("flagged schemes scan failed: %v", err)
+			continue
+		}
+		schemes = append(schemes, gin.H{
+			"id":               id,
+			"name":             name,
+			"promoter_id":      promoterId,
+			"promised_returns": promisedReturns,
+			"risk_score":       riskScore,
+			"risk_level":       riskLevel,
+			"is_ponzi":         isPonzi,
+			"sec_registered":   secRegistered,
+			"created_at":       createdAt,
+		})
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("flagged schemes iteration failed: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "unable to list flagged schemes"})
+		return
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"flagged_schemes": schemes,
+		"count":           len(schemes),
+	})
 }
 
 func storeSchemeAnalysis(scheme *InvestmentScheme, analysis *InvestmentAnalysis) {
@@ -793,12 +1079,17 @@ func healthCheck(c *gin.Context) {
 // Helper functions
 
 func initDB() {
-	connStr := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
+	sslMode := getEnv("DB_SSLMODE", "require")
+	if sslMode == "disable" && !strings.EqualFold(os.Getenv("DB_ALLOW_INSECURE"), "true") {
+		log.Fatal("DB_SSLMODE=disable requires DB_ALLOW_INSECURE=true (local development only)")
+	}
+	connStr := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=%s",
 		getEnv("DB_HOST", "localhost"),
 		getEnv("DB_PORT", "5432"),
 		getEnv("DB_USER", "postgres"),
 		getEnv("DB_PASSWORD", ""),
-		getEnv("DB_NAME", "fraudfusion"))
+		getEnv("DB_NAME", "fraudfusion"),
+		sslMode)
 
 	var err error
 	db, err = sql.Open("postgres", connStr)
@@ -806,7 +1097,14 @@ func initDB() {
 		log.Fatal("Failed to connect to database:", err)
 	}
 
-	if err := db.Ping(); err != nil {
+	// Bound the pool: unlimited connections can exhaust PG max_connections,
+	// and the default of 2 idle connections forces a TLS handshake per query.
+	db.SetMaxOpenConns(getEnvInt("DB_MAX_OPEN_CONNS", 25))
+	db.SetMaxIdleConns(getEnvInt("DB_MAX_IDLE_CONNS", 25))
+	db.SetConnMaxLifetime(30 * time.Minute)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+
+	if err := withBackoff(func() error { return db.Ping() }); err != nil {
 		log.Fatal("Failed to ping database:", err)
 	}
 
@@ -820,18 +1118,31 @@ func initRedis() {
 		DB:       0,
 	})
 
-	if err := redisClient.Ping(context.Background()).Err(); err != nil {
+	if err := withBackoff(func() error { return redisClient.Ping(context.Background()).Err() }); err != nil {
 		log.Fatal("Failed to connect to Redis:", err)
 	}
 
 	log.Println("Redis connection established")
 }
 
+// corsMiddleware applies a configurable origin allowlist (CORS_ALLOWED_ORIGINS,
+// comma-separated). When unset, no cross-origin access is permitted; the
+// previous wildcard ("*") policy was removed.
 func corsMiddleware() gin.HandlerFunc {
+	allowed := map[string]struct{}{}
+	for _, origin := range strings.Split(os.Getenv("CORS_ALLOWED_ORIGINS"), ",") {
+		if origin = strings.TrimSpace(origin); origin != "" {
+			allowed[origin] = struct{}{}
+		}
+	}
 	return func(c *gin.Context) {
-		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		origin := c.GetHeader("Origin")
+		if _, ok := allowed[origin]; ok {
+			c.Writer.Header().Set("Access-Control-Allow-Origin", origin)
+			c.Writer.Header().Set("Vary", "Origin")
+			c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		}
 
 		if c.Request.Method == "OPTIONS" {
 			c.AbortWithStatus(http.StatusNoContent)
@@ -842,17 +1153,16 @@ func corsMiddleware() gin.HandlerFunc {
 	}
 }
 
-func authMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		token := c.GetHeader("Authorization")
-		if token == "" {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Authorization header required"})
-			c.Abort()
-			return
-		}
+// authMiddleware is implemented in auth.go (Keycloak token introspection, fail-closed).
 
-		c.Next()
+
+func getEnvInt(key string, fallback int) int {
+	if value := os.Getenv(key); value != "" {
+		if n, err := strconv.Atoi(value); err == nil && n > 0 {
+			return n
+		}
 	}
+	return fallback
 }
 
 func getEnv(key, defaultValue string) string {

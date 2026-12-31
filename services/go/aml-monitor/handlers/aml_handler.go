@@ -4,30 +4,67 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/munisp/fraudfusion/services/go/authcommon"
 
-	"aml-monitor/models"
-	pb "aml-monitor/proto"
-	"aml-monitor/repository"
+	"github.com/munisp/fraudfusion/services/go/aml-monitor/mlclient"
+	"github.com/munisp/fraudfusion/services/go/aml-monitor/models"
+	"github.com/munisp/fraudfusion/services/go/aml-monitor/repository"
 )
 
 type AMLHandler struct {
-	repo       *repository.AMLRepository
-	grpcClient pb.AMLServiceClient
+	repo      *repository.AMLRepository
+	ml        *mlclient.Client
+	watchlist *Watchlist
 }
 
-func NewAMLHandler(repo *repository.AMLRepository, grpcClient pb.AMLServiceClient) *AMLHandler {
+// batchWorkers bounds concurrent ML+DB work inside one batch request.
+const batchWorkers = 10
+
+func NewAMLHandler(repo *repository.AMLRepository, ml *mlclient.Client, watchlist *Watchlist) *AMLHandler {
 	return &AMLHandler{
-		repo:       repo,
-		grpcClient: grpcClient,
+		repo:      repo,
+		ml:        ml,
+		watchlist: watchlist,
 	}
+}
+
+// manualReviewTransactionResponse fails closed: when the ML service is
+// unavailable the transaction is flagged and routed to manual review instead
+// of being waved through.
+func manualReviewTransactionResponse(c *gin.Context, transactionID string, mlErr error) {
+	log.Printf("ML scoring unavailable for %s, routing to manual review: %v", transactionID, mlErr)
+	// Open circuit breaker: the dependency is known-down; signal 503 +
+	// dependency_degraded so callers retry later instead of treating this as
+	// an accepted-but-unscored transaction.
+	if errors.Is(mlErr, authcommon.ErrBreakerOpen) {
+		c.JSON(http.StatusServiceUnavailable, gin.H{
+			"transaction_id":      transactionID,
+			"error":               "ML scoring dependency circuit breaker open",
+			"dependency_degraded": true,
+		})
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{
+		"transaction_id": transactionID,
+		"risk_score":     100,
+		"risk_level":     "manual_review",
+		"flagged":        true,
+		"sar_required":   false,
+		"recommendation": "ML scoring unavailable - routed to manual review",
+		"analyzed_at":    time.Now().Unix(),
+	})
 }
 
 // AnalyzeTransaction handles single transaction analysis
@@ -44,13 +81,13 @@ func (h *AMLHandler) AnalyzeTransaction(c *gin.Context) {
 		return
 	}
 
-	// Call gRPC ML service
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Call the ML inference service over HTTP
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
-	grpcReq := &pb.TransactionRequest{
-		TransactionId:   req.TransactionID,
-		UserId:          req.UserID,
+	mlReq := &mlclient.TransactionRequest{
+		TransactionID:   req.TransactionID,
+		UserID:          req.UserID,
 		Amount:          req.Amount,
 		Currency:        req.Currency,
 		TransactionType: req.TransactionType,
@@ -58,37 +95,75 @@ func (h *AMLHandler) AnalyzeTransaction(c *gin.Context) {
 		Timestamp:       time.Now().Unix(),
 	}
 
-	resp, err := h.grpcClient.AnalyzeTransaction(ctx, grpcReq)
+	resp, err := h.ml.AnalyzeTransaction(ctx, mlReq)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to analyze transaction", "details": err.Error()})
+		// Fail closed to manual review; never allow unscored transactions.
+		analysis := &models.TransactionAnalysis{
+			TransactionID:  req.TransactionID,
+			UserID:         req.UserID,
+			RiskScore:      100,
+			RiskLevel:      "manual_review",
+			Flagged:        true,
+			Recommendation: "ML scoring unavailable - routed to manual review",
+			CreatedAt:      time.Now(),
+		}
+		if storeErr := h.repo.StoreTransactionAnalysis(analysis); storeErr != nil {
+			log.Printf("Failed to store manual-review analysis: %v", storeErr)
+		}
+		manualReviewTransactionResponse(c, req.TransactionID, err)
 		return
+	}
+
+	// Nigerian CTR rule: NGN transactions at or above the ₦10M threshold are
+	// auto-flagged and a CTR obligation is recorded, regardless of ML score.
+	ctrRequired := requiresCTR(req.Currency, req.Amount)
+	riskScore := resp.RiskScore
+	riskFactors := resp.RiskFactors
+	flagged := resp.Flagged
+	if ctrRequired {
+		flagged = true
+		if riskScore < 80 {
+			riskScore = 80
+		}
+		riskFactors = append(riskFactors, fmt.Sprintf("ctr_threshold_exceeded: NGN %.0f >= %.0f (NFIU CTR)", req.Amount, ctrThresholdNGN()))
+		if err := h.repo.StoreCTRReport(&models.CTRReport{
+			TransactionID: req.TransactionID,
+			UserID:        req.UserID,
+			Amount:        req.Amount,
+			Currency:      req.Currency,
+			Threshold:     ctrThresholdNGN(),
+			Status:        "pending_report",
+		}); err != nil {
+			log.Printf("Failed to record CTR obligation for %s: %v", req.TransactionID, err)
+		}
 	}
 
 	// Store result in database
 	analysis := &models.TransactionAnalysis{
 		TransactionID:  req.TransactionID,
 		UserID:         req.UserID,
-		RiskScore:      int(resp.RiskScore),
+		RiskScore:      int(riskScore),
 		RiskLevel:      resp.RiskLevel,
-		Flagged:        resp.Flagged,
+		Flagged:        flagged,
 		SARRequired:    resp.SarRequired,
-		RiskFactors:    resp.RiskFactors,
+		RiskFactors:    riskFactors,
 		Recommendation: resp.Recommendation,
 		CreatedAt:      time.Now(),
 	}
 
 	if err := h.repo.StoreTransactionAnalysis(analysis); err != nil {
-		// Log error but don't fail the request
-		fmt.Printf("Failed to store analysis: %v\n", err)
+		log.Printf("Failed to store analysis: %v", err)
 	}
+	h.repo.CacheRiskScore(req.TransactionID, int(riskScore))
 
 	c.JSON(http.StatusOK, gin.H{
-		"transaction_id":  resp.TransactionId,
-		"risk_score":      resp.RiskScore,
+		"transaction_id":  resp.TransactionID,
+		"risk_score":      riskScore,
 		"risk_level":      resp.RiskLevel,
-		"risk_factors":    resp.RiskFactors,
-		"flagged":         resp.Flagged,
+		"risk_factors":    riskFactors,
+		"flagged":         flagged,
 		"sar_required":    resp.SarRequired,
+		"ctr_required":    ctrRequired,
 		"recommendation":  resp.Recommendation,
 		"detailed_scores": resp.DetailedScores,
 		"analyzed_at":     time.Now().Unix(),
@@ -113,63 +188,91 @@ func (h *AMLHandler) BatchAnalyzeTransactions(c *gin.Context) {
 		return
 	}
 
-	results := make([]map[string]interface{}, 0, len(req.Transactions))
-	flaggedCount := 0
-	sarRequiredCount := 0
+	results := make([]map[string]interface{}, len(req.Transactions))
+	var flaggedCount, sarRequiredCount int64
 
-	// Process each transaction
-	for _, txn := range req.Transactions {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// Fan out with a bounded worker pool: 100 transactions serially paying an
+	// ML round trip each was the audit's worst batch path (A3).
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, batchWorkers)
+	for i := range req.Transactions {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			txn := req.Transactions[i]
+			ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+			defer cancel()
 
-		grpcReq := &pb.TransactionRequest{
-			TransactionId:   txn.TransactionID,
-			UserId:          txn.UserID,
-			Amount:          txn.Amount,
-			Currency:        txn.Currency,
-			TransactionType: txn.TransactionType,
-			CountryCode:     txn.CountryCode,
-			Timestamp:       time.Now().Unix(),
-		}
+			mlReq := &mlclient.TransactionRequest{
+				TransactionID:   txn.TransactionID,
+				UserID:          txn.UserID,
+				Amount:          txn.Amount,
+				Currency:        txn.Currency,
+				TransactionType: txn.TransactionType,
+				CountryCode:     txn.CountryCode,
+				Timestamp:       time.Now().Unix(),
+			}
 
-		resp, err := h.grpcClient.AnalyzeTransaction(ctx, grpcReq)
-		cancel()
+			resp, err := h.ml.AnalyzeTransaction(ctx, mlReq)
+			if err != nil {
+				// Fail closed: unscored transactions are flagged for manual review.
+				results[i] = map[string]interface{}{
+					"transaction_id": txn.TransactionID,
+					"risk_level":     "manual_review",
+					"flagged":        true,
+					"error":          "Analysis unavailable - routed to manual review",
+				}
+				return
+			}
 
-		if err != nil {
-			results = append(results, map[string]interface{}{
-				"transaction_id": txn.TransactionID,
-				"error":          "Analysis failed",
-			})
-			continue
-		}
+			// Nigerian CTR rule applies per transaction in batch too.
+			ctrRequired := requiresCTR(txn.Currency, txn.Amount)
+			flagged := resp.Flagged || ctrRequired
 
-		if resp.Flagged {
-			flaggedCount++
-		}
-		if resp.SarRequired {
-			sarRequiredCount++
-		}
+			if flagged {
+				atomic.AddInt64(&flaggedCount, 1)
+			}
+			if resp.SarRequired {
+				atomic.AddInt64(&sarRequiredCount, 1)
+			}
 
-		results = append(results, map[string]interface{}{
-			"transaction_id": resp.TransactionId,
-			"risk_score":     resp.RiskScore,
-			"risk_level":     resp.RiskLevel,
-			"flagged":        resp.Flagged,
-			"sar_required":   resp.SarRequired,
-		})
+			results[i] = map[string]interface{}{
+				"transaction_id": resp.TransactionID,
+				"risk_score":     resp.RiskScore,
+				"risk_level":     resp.RiskLevel,
+				"flagged":        flagged,
+				"sar_required":   resp.SarRequired,
+				"ctr_required":   ctrRequired,
+			}
 
-		// Store in database
-		analysis := &models.TransactionAnalysis{
-			TransactionID: txn.TransactionID,
-			UserID:        txn.UserID,
-			RiskScore:     int(resp.RiskScore),
-			RiskLevel:     resp.RiskLevel,
-			Flagged:       resp.Flagged,
-			SARRequired:   resp.SarRequired,
-			RiskFactors:   resp.RiskFactors,
-			CreatedAt:     time.Now(),
-		}
-		h.repo.StoreTransactionAnalysis(analysis)
+			if ctrRequired {
+				h.repo.StoreCTRReport(&models.CTRReport{
+					TransactionID: txn.TransactionID,
+					UserID:        txn.UserID,
+					Amount:        txn.Amount,
+					Currency:      txn.Currency,
+					Threshold:     ctrThresholdNGN(),
+					Status:        "pending_report",
+				})
+			}
+
+			// Store in database
+			analysis := &models.TransactionAnalysis{
+				TransactionID: txn.TransactionID,
+				UserID:        txn.UserID,
+				RiskScore:     int(resp.RiskScore),
+				RiskLevel:     resp.RiskLevel,
+				Flagged:       flagged,
+				SARRequired:   resp.SarRequired,
+				RiskFactors:   resp.RiskFactors,
+				CreatedAt:     time.Now(),
+			}
+			h.repo.StoreTransactionAnalysis(analysis)
+		}(i)
 	}
+	wg.Wait()
 
 	c.JSON(http.StatusOK, gin.H{
 		"total_analyzed":     len(req.Transactions),
@@ -233,18 +336,18 @@ func (h *AMLHandler) DetectSuspiciousPatterns(c *gin.Context) {
 		req.DaysLookback = 30 // Default to 30 days
 	}
 
-	// Call gRPC ML service
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	// Call the ML inference service over HTTP
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
 	defer cancel()
 
-	grpcReq := &pb.PatternRequest{
-		UserId:       req.UserID,
+	mlReq := &mlclient.PatternRequest{
+		UserID:       req.UserID,
 		DaysLookback: int32(req.DaysLookback),
 	}
 
-	resp, err := h.grpcClient.DetectSuspiciousPattern(ctx, grpcReq)
+	resp, err := h.ml.DetectSuspiciousPattern(ctx, mlReq)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Pattern detection failed", "details": err.Error()})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Pattern detection unavailable", "details": err.Error()})
 		return
 	}
 
@@ -255,7 +358,7 @@ func (h *AMLHandler) DetectSuspiciousPatterns(c *gin.Context) {
 			PatternType:    pattern.PatternType,
 			Description:    pattern.Description,
 			Confidence:     int(pattern.Confidence),
-			TransactionIDs: pattern.TransactionIds,
+			TransactionIDs: pattern.TransactionIDs,
 			TotalAmount:    pattern.TotalAmount,
 			DetectedAt:     time.Now(),
 		}
@@ -263,7 +366,7 @@ func (h *AMLHandler) DetectSuspiciousPatterns(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"user_id":            resp.UserId,
+		"user_id":            resp.UserID,
 		"patterns_detected":  len(resp.Patterns),
 		"patterns":           resp.Patterns,
 		"overall_risk_score": resp.OverallRiskScore,
@@ -282,7 +385,13 @@ func (h *AMLHandler) GetUserPatterns(c *gin.Context) {
 	daysStr := c.DefaultQuery("days", "30")
 	days, _ := strconv.Atoi(daysStr)
 
-	patterns, err := h.repo.GetUserPatterns(userID, days)
+	limit := 200
+	if raw := c.Query("limit"); raw != "" {
+		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil {
+			limit = parsed
+		}
+	}
+	patterns, err := h.repo.GetUserPatterns(userID, days, limit)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to retrieve patterns"})
 		return
@@ -308,27 +417,27 @@ func (h *AMLHandler) GenerateSAR(c *gin.Context) {
 		return
 	}
 
-	// Call gRPC ML service
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Call the ML inference service over HTTP
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
-	grpcReq := &pb.SARRequest{
-		UserId:                 req.UserID,
-		TransactionIds:         req.TransactionIDs,
+	mlReq := &mlclient.SARRequest{
+		UserID:                 req.UserID,
+		TransactionIDs:         req.TransactionIDs,
 		SuspiciousActivityType: req.ActivityType,
 		Narrative:              req.Narrative,
 	}
 
-	resp, err := h.grpcClient.GenerateSAR(ctx, grpcReq)
+	resp, err := h.ml.GenerateSAR(ctx, mlReq)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "SAR generation failed", "details": err.Error()})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "SAR generation unavailable", "details": err.Error()})
 		return
 	}
 
 	// Store SAR in database
 	sar := &models.SAR{
-		SARID:             resp.SarId,
-		UserID:            resp.UserId,
+		SARID:             resp.SarID,
+		UserID:            resp.UserID,
 		FilingInstitution: resp.FilingInstitution,
 		ActivityType:      resp.SuspiciousActivityType,
 		Narrative:         resp.Narrative,
@@ -344,8 +453,8 @@ func (h *AMLHandler) GenerateSAR(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"sar_id":             resp.SarId,
-		"user_id":            resp.UserId,
+		"sar_id":             resp.SarID,
+		"user_id":            resp.UserID,
 		"filing_institution": resp.FilingInstitution,
 		"activity_type":      resp.SuspiciousActivityType,
 		"status":             resp.Status,
@@ -424,21 +533,64 @@ func (h *AMLHandler) FileSAR(c *gin.Context) {
 		return
 	}
 
-	// File with regulatory authority (CBN/EFCC)
+	// File with regulatory authority (CBN/EFCC). Only a successful regulator
+	// response may mark the SAR "filed"; failures keep it in filing_failed
+	// and raise an alert so compliance can retry.
 	filingResult := h.fileWithRegulator(sar, req.RegulatoryAuthority)
+	newStatus := sarFilingOutcome(filingResult.Success)
 
-	// Update SAR status
-	if err := h.repo.UpdateSARStatus(sarID, "filed", filingResult.ReferenceNumber); err != nil {
+	if !filingResult.Success {
+		log.Printf("ALERT: SAR %s filing with %s FAILED: %s", sarID, req.RegulatoryAuthority, filingResult.Error)
+		if err := h.repo.UpdateSARFiling(sarID, newStatus, "", false); err != nil {
+			log.Printf("Failed to record SAR filing failure for %s: %v", sarID, err)
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update SAR status"})
+			return
+		}
+		c.JSON(http.StatusBadGateway, gin.H{
+			"sar_id":     sarID,
+			"status":     newStatus,
+			"filed_with": req.RegulatoryAuthority,
+			"error":      filingResult.Error,
+		})
+		return
+	}
+
+	// STR deadline tracking: filing is measured against the 72h NFIU window
+	// from detection (SAR creation); breaches raise the alert metric.
+	filedWithinSLA := recordSTRSLAOutcome(sar.CreatedAt, time.Now())
+	if !filedWithinSLA {
+		log.Printf("ALERT: SAR %s filed AFTER the %s STR deadline (detected %s)", sarID, strSLA(), sar.CreatedAt.Format(time.RFC3339))
+	}
+
+	if err := h.repo.UpdateSARFiling(sarID, newStatus, filingResult.ReferenceNumber, filedWithinSLA); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update SAR status"})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"sar_id":           sarID,
-		"status":           "filed",
+		"status":           newStatus,
 		"filed_with":       req.RegulatoryAuthority,
 		"reference_number": filingResult.ReferenceNumber,
+		"filed_within_sla": filedWithinSLA,
 		"filed_at":         time.Now().Unix(),
+	})
+}
+
+// ComplianceMetrics exposes STR SLA breach metrics for compliance monitoring.
+func (h *AMLHandler) ComplianceMetrics(c *gin.Context) {
+	sla := strSLA()
+	overdue, err := h.repo.CountOverdueUnfiledSARs(sla)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to compute compliance metrics"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"str_sla_hours":                    int(sla.Hours()),
+		"str_sla_late_filings_this_process": STRSLABreaches(),
+		"str_overdue_unfiled":              overdue,
+		"ctr_threshold_ngn":                ctrThresholdNGN(),
+		"evaluated_at":                     time.Now().Unix(),
 	})
 }
 
@@ -466,45 +618,68 @@ func (h *AMLHandler) CheckSanctions(c *gin.Context) {
 		return
 	}
 
-	// Call gRPC ML service
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	// Primary screening: the local watchlist (UN SC Consolidated List, OFAC
+	// SDN, Nigerian domestic list sample). Matches carry real list names.
+	localMatches := h.watchlist.Match(req.EntityName)
+	matches := make([]*models.SanctionsMatch, 0, len(localMatches))
+	for _, m := range localMatches {
+		matches = append(matches, &models.SanctionsMatch{
+			ListName:   m.ListName,
+			EntityName: m.EntryName,
+			Details:    fmt.Sprintf("%s match on %s (ref %s)", m.MatchType, m.EntryName, m.Reference),
+			MatchScore: m.MatchScore * 100,
+		})
+	}
 
-	grpcReq := &pb.SanctionsRequest{
+	// Augmentation: the ML service adds fuzzy/semantic signals on top of the
+	// list-based screening. An ML outage never suppresses a real list hit.
+	mlAugmentation := "unavailable"
+	mlConfidence := 0.0
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	resp, err := h.ml.CheckSanctions(ctx, &mlclient.SanctionsRequest{
 		EntityName: req.EntityName,
 		EntityType: req.EntityType,
-	}
-
-	resp, err := h.grpcClient.CheckSanctions(ctx, grpcReq)
+	})
+	cancel()
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Sanctions check failed", "details": err.Error()})
-		return
+		log.Printf("ML sanctions augmentation unavailable for %s (local list result stands): %v", req.EntityName, err)
+	} else {
+		mlAugmentation = "applied"
+		mlConfidence = resp.Confidence
+		for _, match := range resp.Matches {
+			matches = append(matches, &models.SanctionsMatch{
+				ListName:   "aml_ml_service_augmentation",
+				EntityName: req.EntityName,
+				Details:    match,
+				MatchScore: resp.Confidence,
+			})
+		}
 	}
 
-	matches := make([]*models.SanctionsMatch, 0, len(resp.Matches))
-	for _, match := range resp.Matches {
-		matches = append(matches, &models.SanctionsMatch{ListName: "aml_ml_service", EntityName: req.EntityName, Details: match, MatchScore: resp.Confidence})
-	}
+	isSanctioned := len(localMatches) > 0 || (err == nil && resp.IsSanctioned)
+
 	// Cache result
-	h.repo.CacheSanctionsCheck(req.EntityName, resp.IsSanctioned, matches)
+	h.repo.CacheSanctionsCheck(req.EntityName, isSanctioned, matches)
 
 	// Store in database
 	sanctionsCheck := &models.SanctionsCheck{
 		EntityName:   req.EntityName,
 		EntityType:   req.EntityType,
-		IsSanctioned: resp.IsSanctioned,
-		MatchCount:   len(resp.Matches),
-		Confidence:   int(resp.Confidence),
+		IsSanctioned: isSanctioned,
+		MatchCount:   len(matches),
+		Confidence:   int(mlConfidence),
 		CheckedAt:    time.Now(),
 	}
 	h.repo.StoreSanctionsCheck(sanctionsCheck)
 
 	c.JSON(http.StatusOK, gin.H{
-		"entity_name":   req.EntityName,
-		"is_sanctioned": resp.IsSanctioned,
-		"matches":       matches,
-		"confidence":    resp.Confidence,
-		"checked_at":    time.Now().Unix(),
+		"entity_name":      req.EntityName,
+		"is_sanctioned":    isSanctioned,
+		"matches":          matches,
+		"confidence":       mlConfidence,
+		"screening_source": "local_watchlist",
+		"ml_augmentation":  mlAugmentation,
+		"checked_at":       time.Now().Unix(),
 	})
 }
 
@@ -542,20 +717,20 @@ func (h *AMLHandler) VerifySourceOfFunds(c *gin.Context) {
 		return
 	}
 
-	// Call gRPC ML service
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	// Call the ML inference service over HTTP
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
 
-	grpcReq := &pb.SourceOfFundsRequest{
-		UserId:              req.UserID,
+	mlReq := &mlclient.SourceOfFundsRequest{
+		UserID:              req.UserID,
 		Amount:              req.Amount,
 		DeclaredSource:      req.DeclaredSource,
 		SupportingDocuments: req.SupportingDocuments,
 	}
 
-	resp, err := h.grpcClient.VerifySourceOfFunds(ctx, grpcReq)
+	resp, err := h.ml.VerifySourceOfFunds(ctx, mlReq)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "Source of funds verification failed", "details": err.Error()})
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "Source of funds verification unavailable", "details": err.Error()})
 		return
 	}
 
@@ -670,7 +845,10 @@ func (h *AMLHandler) fileWithRegulator(sar *models.SAR, authority string) *model
 		return &models.FilingResult{Success: false, FiledAt: time.Now(), Error: "regulatory filing request failed"}
 	}
 	defer resp.Body.Close()
-	var result struct { ReferenceNumber string `json:"reference_number"`; Message string `json:"message"` }
+	var result struct {
+		ReferenceNumber string `json:"reference_number"`
+		Message         string `json:"message"`
+	}
 	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
 		return &models.FilingResult{Success: false, FiledAt: time.Now(), Error: "invalid regulatory filing response"}
 	}

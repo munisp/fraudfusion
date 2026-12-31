@@ -1,6 +1,7 @@
 import * as Keychain from 'react-native-keychain';
 import { authorize, refresh, revoke, AuthorizeResult, AuthConfiguration, RefreshResult } from 'react-native-app-auth';
 import { logger } from './logger';
+import { TamperService, TamperEventReporter } from './TamperService';
 
 export interface AuthenticatedUser {
   id: string;
@@ -19,6 +20,63 @@ export interface Session {
 type IdentityConfig = AuthConfiguration & { issuer: string; clientId: string; redirectUrl: string };
 
 const keychainService = 'com.fraudfusion.mobile.session';
+
+// In-memory session cache: avoids a native Keychain bridge round-trip on every
+// API call. `undefined` means "not yet read from secure storage this launch".
+let cachedSession: Session | null | undefined;
+// Single-flight refresh so concurrent requests share one token refresh.
+let refreshInFlight: Promise<Session> | null = null;
+
+// Refresh access tokens this far ahead of expiry instead of failing at 401.
+const REFRESH_MARGIN_MS = 60_000;
+
+// ---------------------------------------------------------------------------
+// Device-integrity enforcement (TamperService wiring)
+//
+// Tamper checks run on login and on every app-foreground transition. A
+// critical (untrusted) verdict under 'block' enforcement wipes the local
+// session (Keychain + in-memory cache) and blocks the sign-in. The server is
+// notified via POST /api/v1/security/device-tamper; reporting is best-effort
+// and never masks the local wipe.
+// ---------------------------------------------------------------------------
+
+function wipeCompromisedSession(): Promise<void> {
+  cachedSession = null;
+  return Keychain.resetGenericPassword({ service: keychainService }).then(() => undefined);
+}
+
+// Lazy require breaks the AuthService <-> MobileApi module cycle (deferred
+// until the first tamper report, after both modules have finished loading).
+const tamperReporter: TamperEventReporter = async (report) => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { MobileApi } = require('./MobileApi') as typeof import('./MobileApi');
+  await MobileApi.reportDeviceTamper(report);
+};
+
+let tamperService: TamperService | null = null;
+
+function getTamperService(): TamperService {
+  if (!tamperService) {
+    tamperService = new TamperService(tamperReporter, wipeCompromisedSession);
+  }
+  return tamperService;
+}
+
+/** Test hook: inject a pre-configured TamperService (or null to reset). */
+export function __setTamperService(service: TamperService | null): void {
+  tamperService = service;
+}
+
+async function deviceId(): Promise<string> {
+  const session = await AuthService.restoreSession().catch(() => null);
+  return session?.user.id ?? 'unauthenticated-device';
+}
+
+function isExpiringSoon(session: Session): boolean {
+  if (!session.accessTokenExpirationDate) return false;
+  const expiresAt = Date.parse(session.accessTokenExpirationDate);
+  return Number.isFinite(expiresAt) && expiresAt - Date.now() <= REFRESH_MARGIN_MS;
+}
 
 function requiredConfig(): IdentityConfig {
   const runtime = globalThis as typeof globalThis & { __FRAUDFUSION_AUTH_CONFIG__?: IdentityConfig };
@@ -73,11 +131,40 @@ async function persistSession(result: AuthorizeResult | RefreshResult): Promise<
     service: keychainService,
     accessible: Keychain.ACCESSIBLE.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
   });
+  cachedSession = session;
   return session;
 }
 
 export const AuthService = {
+  /**
+   * Run tamper checks (jailbreak/root, hooks, debugger, emulator, enclave).
+   * On a critical verdict with 'block' enforcement the TamperService wipes
+   * the Keychain session; we additionally drop the in-memory cache. Returns
+   * true when the device is trusted and the session may proceed.
+   */
+  async verifyDeviceIntegrity(context: 'login' | 'foreground'): Promise<boolean> {
+    const service = getTamperService();
+    const verdict = await service.enforceDeviceIntegrity(await deviceId());
+    if (!verdict.trusted) {
+      logger.warn('auth.device_integrity_failed', { context, signals: verdict.signals });
+      if (service.enforcementMode === 'block') {
+        // TamperService already wiped Keychain via the session wiper; drop the
+        // in-memory cache too and block the caller.
+        cachedSession = null;
+        return false;
+      }
+    }
+    logger.info('auth.device_integrity_ok', { context });
+    return true;
+  },
+
   async signIn(): Promise<Session> {
+    // Tamper gate BEFORE any credential/token exchange: a compromised device
+    // must never obtain fresh tokens.
+    const trusted = await this.verifyDeviceIntegrity('login');
+    if (!trusted) {
+      throw new Error('Sign-in blocked: device integrity check failed');
+    }
     const result = await authorize(requiredConfig());
     const session = await persistSession(result);
     logger.info('auth.oidc_sign_in_succeeded', { userId: session.user.id });
@@ -85,14 +172,45 @@ export const AuthService = {
   },
 
   async restoreSession(): Promise<Session | null> {
+    // Serve from memory after the first restore; Keychain is only touched once
+    // per launch (and again after sign-in/sign-out/refresh mutates the cache).
+    if (cachedSession !== undefined) return cachedSession;
     const stored = await Keychain.getGenericPassword({ service: keychainService });
-    if (!stored) return null;
+    if (!stored) {
+      cachedSession = null;
+      return null;
+    }
     try {
-      return JSON.parse(stored.password) as Session;
+      cachedSession = JSON.parse(stored.password) as Session;
+      return cachedSession;
     } catch {
       await Keychain.resetGenericPassword({ service: keychainService });
+      cachedSession = null;
       logger.warn('auth.invalid_secure_session_removed');
       return null;
+    }
+  },
+
+  /**
+   * Returns the cached session, proactively refreshing the access token when it
+   * expires within REFRESH_MARGIN_MS. Concurrent callers share one refresh.
+   * Falls back to the stored (stale) session if the refresh fails, letting the
+   * server's 401 drive re-authentication.
+   */
+  async getValidSession(): Promise<Session | null> {
+    const session = await this.restoreSession();
+    if (!session || !isExpiringSoon(session)) return session;
+    if (!session.refreshToken) return session;
+    if (!refreshInFlight) {
+      refreshInFlight = this.refreshSession(session).finally(() => {
+        refreshInFlight = null;
+      });
+    }
+    try {
+      return await refreshInFlight;
+    } catch (error) {
+      logger.warn('auth.proactive_refresh_failed', { reason: error instanceof Error ? error.message : 'unknown_error' });
+      return session;
     }
   },
 
@@ -114,6 +232,7 @@ export const AuthService = {
       }
     }
     await Keychain.resetGenericPassword({ service: keychainService });
+    cachedSession = null;
     logger.info('auth.sign_out_completed');
   },
 };

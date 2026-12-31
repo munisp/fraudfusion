@@ -11,7 +11,9 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -42,30 +44,34 @@ type CryptoRiskAnalysis struct {
 	RiskLevel       string   `json:"risk_level"`
 	Flagged         bool     `json:"flagged"`
 	RiskFactors     []string `json:"risk_factors"`
-	WalletRiskScore int      `json:"wallet_risk_score"`
-	Recommendation  string   `json:"recommendation"`
+	WalletRiskScore     int      `json:"wallet_risk_score"`
+	Recommendation      string   `json:"recommendation"`
+	CacheAgeSeconds     int64    `json:"cache_age_seconds"`
+	ReputationFromCache bool     `json:"reputation_from_cache"`
 }
 
 type WalletVerification struct {
-	WalletAddress string  `json:"wallet_address"`
-	Verified      bool    `json:"verified"`
-	RiskScore     int     `json:"risk_score"`
-	Blacklisted   bool    `json:"blacklisted"`
-	Exchanges     []string `json:"exchanges"`
-	FirstSeen     time.Time `json:"first_seen"`
-	LastActivity  time.Time `json:"last_activity"`
+	WalletAddress    string    `json:"wallet_address"`
+	Verified         bool      `json:"verified"`
+	RiskScore        int       `json:"risk_score"`
+	Blacklisted      bool      `json:"blacklisted"`
+	Exchanges        []string  `json:"exchanges"`
+	FirstSeen        time.Time `json:"first_seen"`
+	LastActivity     time.Time `json:"last_activity"`
+	CacheAgeSeconds  int64     `json:"cache_age_seconds"`
+	ReputationCached bool      `json:"reputation_from_cache"`
 }
 
 type P2PTradingAlert struct {
-	TradeID       string    `json:"trade_id"`
-	SellerID      string    `json:"seller_id"`
-	BuyerID       string    `json:"buyer_id"`
-	Amount        float64   `json:"amount"`
-	Currency      string    `json:"currency"`
-	AlertType     string    `json:"alert_type"`
-	Severity      string    `json:"severity"`
-	Description   string    `json:"description"`
-	DetectedAt    time.Time `json:"detected_at"`
+	TradeID     string    `json:"trade_id"`
+	SellerID    string    `json:"seller_id"`
+	BuyerID     string    `json:"buyer_id"`
+	Amount      float64   `json:"amount"`
+	Currency    string    `json:"currency"`
+	AlertType   string    `json:"alert_type"`
+	Severity    string    `json:"severity"`
+	Description string    `json:"description"`
+	DetectedAt  time.Time `json:"detected_at"`
 }
 
 func main() {
@@ -83,6 +89,7 @@ func main() {
 	// Middleware
 	r.Use(corsMiddleware())
 	r.Use(authMiddleware())
+	r.Use(tenantBindingMiddleware())
 
 	// Routes
 	api := r.Group("/api/v1/crypto-fraud")
@@ -95,7 +102,7 @@ func main() {
 		// Wallet verification
 		api.POST("/wallets/verify", verifyWallet)
 		api.GET("/wallets/:address/risk", getWalletRisk)
-		api.POST("/wallets/blacklist", blacklistWallet)
+		api.POST("/wallets/blacklist", requireRole("fraud_analyst", "admin"), blacklistWallet)
 
 		// P2P trading fraud detection
 		api.POST("/p2p/analyze", analyzeP2PTrade)
@@ -128,7 +135,15 @@ func main() {
 	}
 
 	log.Printf("Crypto Fraud Detector Service starting on port %s", port)
-	if err := r.Run(":" + port); err != nil {
+	server := &http.Server{
+		Addr:              ":" + port,
+		Handler:           r,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	if err := server.ListenAndServe(); err != nil {
 		log.Fatal("Failed to start server:", err)
 	}
 }
@@ -141,20 +156,20 @@ func analyzeTransaction(c *gin.Context) {
 	}
 
 	// Perform risk analysis
-	analysis := performRiskAnalysis(&txn)
+	analysis := performRiskAnalysis(c.Request.Context(), &txn)
 
 	// Store in database
-	storeTransactionAnalysis(&txn, analysis)
+	storeTransactionAnalysis(c.Request.Context(), &txn, analysis)
 
 	c.JSON(http.StatusOK, analysis)
 }
 
-func performRiskAnalysis(txn *CryptoTransaction) *CryptoRiskAnalysis {
+func performRiskAnalysis(ctx context.Context, txn *CryptoTransaction) *CryptoRiskAnalysis {
 	riskScore := 0
 	riskFactors := []string{}
 
 	// Check wallet reputation
-	walletRisk := checkWalletReputation(txn.WalletAddress)
+	walletRisk, walletCacheAge, walletFromCache := checkWalletReputation(ctx, txn.WalletAddress)
 	riskScore += walletRisk
 
 	if walletRisk > 70 {
@@ -175,7 +190,7 @@ func performRiskAnalysis(txn *CryptoTransaction) *CryptoRiskAnalysis {
 
 	// Check for P2P trading patterns
 	if strings.Contains(strings.ToLower(txn.Platform), "p2p") {
-		p2pRisk := analyzeP2PRisk(txn)
+		p2pRisk := analyzeP2PRisk(ctx, txn)
 		riskScore += p2pRisk
 		if p2pRisk > 0 {
 			riskFactors = append(riskFactors, "P2P trading risk detected")
@@ -183,7 +198,7 @@ func performRiskAnalysis(txn *CryptoTransaction) *CryptoRiskAnalysis {
 	}
 
 	// Check transaction velocity
-	velocityRisk := checkTransactionVelocity(txn.UserID)
+	velocityRisk := checkTransactionVelocity(ctx, txn.UserID)
 	riskScore += velocityRisk
 	if velocityRisk > 20 {
 		riskFactors = append(riskFactors, "Unusual transaction velocity")
@@ -215,39 +230,82 @@ func performRiskAnalysis(txn *CryptoTransaction) *CryptoRiskAnalysis {
 		RiskLevel:       riskLevel,
 		Flagged:         riskScore >= 60,
 		RiskFactors:     riskFactors,
-		WalletRiskScore: walletRisk,
-		Recommendation:  recommendation,
+		WalletRiskScore:        walletRisk,
+		Recommendation:         recommendation,
+		CacheAgeSeconds:        walletCacheAge,
+		ReputationFromCache:    walletFromCache,
 	}
 }
 
-func checkWalletReputation(address string) int {
+// reputationCacheTTL is the wallet-reputation cache TTL. It is explicitly
+// configurable (REPUTATION_CACHE_TTL_SECONDS, default 3600 = 1h) so operators
+// can trade freshness against DB load; responses stamp cache_age_seconds so
+// callers can see exactly how stale the reputation input is.
+func reputationCacheTTL() time.Duration {
+	if v := strings.TrimSpace(os.Getenv("REPUTATION_CACHE_TTL_SECONDS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return time.Duration(n) * time.Second
+		}
+		log.Printf("invalid REPUTATION_CACHE_TTL_SECONDS %q, using default 3600s", v)
+	}
+	return time.Hour
+}
+
+// reputationCacheEntry is the cached reputation payload. computed_at lets
+// every consumer report the true cache age instead of guessing from the TTL.
+type reputationCacheEntry struct {
+	Score      int   `json:"score"`
+	ComputedAt int64 `json:"computed_at"`
+}
+
+// checkWalletReputation returns the wallet risk score plus the age of the
+// cache entry it came from (0 when freshly computed) and whether it was
+// served from cache.
+func checkWalletReputation(ctx context.Context, address string) (score int, cacheAgeSeconds int64, fromCache bool) {
 	// Check cache first
-	ctx := context.Background()
 	cacheKey := fmt.Sprintf("wallet:risk:%s", address)
 
 	if val, err := redisClient.Get(ctx, cacheKey).Result(); err == nil {
-		var score int
-		fmt.Sscanf(val, "%d", &score)
-		return score
+		var entry reputationCacheEntry
+		// Legacy plain-integer values decode as age-unknown fresh entries.
+		if jsonErr := json.Unmarshal([]byte(val), &entry); jsonErr == nil && entry.ComputedAt > 0 {
+			age := time.Now().Unix() - entry.ComputedAt
+			if age < 0 {
+				age = 0
+			}
+			return entry.Score, age, true
+		}
+		var legacy int
+		if _, scanErr := fmt.Sscanf(val, "%d", &legacy); scanErr == nil {
+			return legacy, 0, true
+		}
 	}
 
-	// Check database for blacklisted wallets
+	// One round trip: blacklist check + wallet history aggregates.
 	var blacklisted bool
-	db.QueryRow("SELECT EXISTS(SELECT 1 FROM crypto_blacklist WHERE wallet_address = $1)", address).Scan(&blacklisted)
-
-	if blacklisted {
-		redisClient.Set(ctx, cacheKey, "100", 24*time.Hour)
-		return 100
-	}
-
-	// Check wallet transaction history
 	var txnCount int
 	var avgAmount float64
-	db.QueryRow(`
-		SELECT COUNT(*), COALESCE(AVG(amount), 0)
-		FROM crypto_transactions
-		WHERE wallet_address = $1
-	`, address).Scan(&txnCount, &avgAmount)
+	err := db.QueryRowContext(ctx, `
+		SELECT
+			EXISTS(SELECT 1 FROM crypto_blacklist WHERE wallet_address = $1),
+			(SELECT COUNT(*) FROM crypto_transactions WHERE wallet_address = $1),
+			(SELECT COALESCE(AVG(amount), 0) FROM crypto_transactions WHERE wallet_address = $1)
+	`, address).Scan(&blacklisted, &txnCount, &avgAmount)
+	if err != nil {
+		log.Printf("wallet reputation query failed for %s: %v", address, err)
+	}
+
+	writeCache := func(score int, ttl time.Duration) {
+		payload, _ := json.Marshal(reputationCacheEntry{Score: score, ComputedAt: time.Now().Unix()})
+		if err := redisClient.Set(ctx, cacheKey, payload, ttl).Err(); err != nil {
+			log.Printf("redis cache write failed for %s: %v", cacheKey, err)
+		}
+	}
+
+	if blacklisted {
+		writeCache(100, 24*time.Hour)
+		return 100, 0, false
+	}
 
 	riskScore := 0
 
@@ -261,23 +319,23 @@ func checkWalletReputation(address string) int {
 		riskScore += 20
 	}
 
-	// Cache result
-	redisClient.Set(ctx, cacheKey, fmt.Sprintf("%d", riskScore), 1*time.Hour)
+	// Cache result with the explicitly configured TTL.
+	writeCache(riskScore, reputationCacheTTL())
 
-	return riskScore
+	return riskScore, 0, false
 }
 
 func isLegitimateExchange(platform string) bool {
 	// List of legitimate Nigerian crypto exchanges
 	legitimateExchanges := map[string]bool{
-		"binance":   true,
-		"luno":      true,
-		"quidax":    true,
-		"buycoin":   true,
+		"binance":     true,
+		"luno":        true,
+		"quidax":      true,
+		"buycoin":     true,
 		"yellow card": true,
-		"coinbase":  true,
-		"kraken":    true,
-		"paxful":    true,
+		"coinbase":    true,
+		"kraken":      true,
+		"paxful":      true,
 	}
 
 	platformLower := strings.ToLower(platform)
@@ -290,32 +348,25 @@ func isLegitimateExchange(platform string) bool {
 	return false
 }
 
-func analyzeP2PRisk(txn *CryptoTransaction) int {
+func analyzeP2PRisk(ctx context.Context, txn *CryptoTransaction) int {
 	riskScore := 0
 
-	// Check for common P2P scam indicators
-
-	// Very new account doing P2P
-	var accountAge int
-	db.QueryRow(`
-		SELECT EXTRACT(DAY FROM NOW() - created_at)
-		FROM users
-		WHERE id = $1
-	`, txn.UserID).Scan(&accountAge)
+	// One round trip: account age + recent P2P velocity.
+	var accountAge, recentP2PCount int
+	err := db.QueryRowContext(ctx, `
+		SELECT
+			COALESCE((SELECT EXTRACT(DAY FROM NOW() - created_at) FROM users WHERE id = $1), 0),
+			(SELECT COUNT(*) FROM crypto_transactions
+				WHERE user_id = $1 AND platform LIKE '%p2p%'
+				AND timestamp >= NOW() - INTERVAL '24 hours')
+	`, txn.UserID).Scan(&accountAge, &recentP2PCount)
+	if err != nil {
+		log.Printf("p2p risk query failed for user %s: %v", txn.UserID, err)
+	}
 
 	if accountAge < 7 {
 		riskScore += 25
 	}
-
-	// Multiple P2P transactions in short time
-	var recentP2PCount int
-	db.QueryRow(`
-		SELECT COUNT(*)
-		FROM crypto_transactions
-		WHERE user_id = $1
-		AND platform LIKE '%p2p%'
-		AND timestamp >= NOW() - INTERVAL '24 hours'
-	`, txn.UserID).Scan(&recentP2PCount)
 
 	if recentP2PCount > 5 {
 		riskScore += 30
@@ -324,22 +375,19 @@ func analyzeP2PRisk(txn *CryptoTransaction) int {
 	return riskScore
 }
 
-func checkTransactionVelocity(userID string) int {
+func checkTransactionVelocity(ctx context.Context, userID string) int {
+	// One scan computing both windows instead of two COUNT(*) round trips.
 	var count24h, count1h int
-
-	db.QueryRow(`
-		SELECT COUNT(*)
+	err := db.QueryRowContext(ctx, `
+		SELECT
+			COUNT(*) FILTER (WHERE timestamp >= NOW() - INTERVAL '24 hours'),
+			COUNT(*) FILTER (WHERE timestamp >= NOW() - INTERVAL '1 hour')
 		FROM crypto_transactions
-		WHERE user_id = $1
-		AND timestamp >= NOW() - INTERVAL '24 hours'
-	`, userID).Scan(&count24h)
-
-	db.QueryRow(`
-		SELECT COUNT(*)
-		FROM crypto_transactions
-		WHERE user_id = $1
-		AND timestamp >= NOW() - INTERVAL '1 hour'
-	`, userID).Scan(&count1h)
+		WHERE user_id = $1 AND timestamp >= NOW() - INTERVAL '24 hours'
+	`, userID).Scan(&count24h, &count1h)
+	if err != nil {
+		log.Printf("velocity query failed for user %s: %v", userID, err)
+	}
 
 	riskScore := 0
 
@@ -399,12 +447,12 @@ func verifyWallet(c *gin.Context) {
 		return
 	}
 
-	verification := performWalletVerification(req.WalletAddress)
+	verification := performWalletVerification(c.Request.Context(), req.WalletAddress)
 
 	c.JSON(http.StatusOK, verification)
 }
 
-func performWalletVerification(address string) *WalletVerification {
+func performWalletVerification(ctx context.Context, address string) *WalletVerification {
 	// Check if wallet is blacklisted
 	var blacklisted bool
 	db.QueryRow("SELECT EXISTS(SELECT 1 FROM crypto_blacklist WHERE wallet_address = $1)", address).Scan(&blacklisted)
@@ -418,7 +466,7 @@ func performWalletVerification(address string) *WalletVerification {
 	`, address).Scan(&firstSeen, &lastActivity)
 
 	// Calculate risk score
-	riskScore := checkWalletReputation(address)
+	riskScore, cacheAge, fromCache := checkWalletReputation(ctx, address)
 
 	// Get associated exchanges
 	rows, _ := db.Query(`
@@ -441,9 +489,11 @@ func performWalletVerification(address string) *WalletVerification {
 		Verified:      !blacklisted && riskScore < 60,
 		RiskScore:     riskScore,
 		Blacklisted:   blacklisted,
-		Exchanges:     exchanges,
-		FirstSeen:     firstSeen,
-		LastActivity:  lastActivity,
+		Exchanges:        exchanges,
+		FirstSeen:        firstSeen,
+		LastActivity:     lastActivity,
+		CacheAgeSeconds:  cacheAge,
+		ReputationCached: fromCache,
 	}
 }
 
@@ -470,8 +520,8 @@ func analyzeP2PTrade(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to persist P2P trade"})
 		return
 	}
-	alerts := detectP2PFraud(&req)
-	if err := storeP2PAlerts(alerts); err != nil {
+	alerts, baseline := detectP2PFraud(&req)
+	if err := storeP2PAlerts(c.Request.Context(), alerts); err != nil {
 		log.Printf("failed to persist P2P alerts: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to persist P2P alerts"})
 		return
@@ -481,11 +531,30 @@ func analyzeP2PTrade(c *gin.Context) {
 		"trade_id": req.TradeID,
 		"alerts":   alerts,
 		"flagged":  len(alerts) > 0,
+		// Honest baseline disclosure: "insufficient_data" means the price
+		// deviation check was NOT performed (fewer than minBaselineSamples
+		// comparable offers), not that it passed.
+		"baseline":             baseline.Status,
+		"baseline_sample_size": baseline.SampleSize,
+		"baseline_median":      baseline.Median,
 	})
 }
 
-func detectP2PFraud(trade *p2pTradeRequest) []*P2PTradingAlert {
+// minBaselineSamples is the minimum number of comparable offers (excluding
+// the subject offer) required before a price-deviation baseline is
+// meaningful; below it we report baseline=insufficient_data instead of
+// silently comparing against a self-inclusive or tiny sample.
+const minBaselineSamples = 5
+
+type p2pBaseline struct {
+	Status     string  `json:"status"` // "ok" or "insufficient_data"
+	SampleSize int     `json:"sample_size"`
+	Median     float64 `json:"median"`
+}
+
+func detectP2PFraud(trade *p2pTradeRequest) ([]*P2PTradingAlert, p2pBaseline) {
 	alerts := []*P2PTradingAlert{}
+	baseline := p2pBaseline{Status: "insufficient_data"}
 
 	// Check seller reputation
 	var sellerTrades, sellerDisputes int
@@ -509,17 +578,25 @@ func detectP2PFraud(trade *p2pTradeRequest) []*P2PTradingAlert {
 		})
 	}
 
-	// Check for price manipulation
-	var avgPrice float64
+	// Check for price manipulation against the 24h median of OTHER offers.
+	// The subject offer (already persisted above) is excluded from its own
+	// baseline, and a median is used instead of a mean so a single outlier —
+	// including this trade — cannot drag the reference price.
+	var medianPrice float64
+	var sampleSize int
 	db.QueryRow(`
-		SELECT AVG(price_per_unit)
+		SELECT COALESCE(percentile_cont(0.5) WITHIN GROUP (ORDER BY price_per_unit), 0), COUNT(*)
 		FROM p2p_trades
 		WHERE currency = $1
+		AND id <> $2
 		AND created_at >= NOW() - INTERVAL '24 hours'
-	`, trade.Currency).Scan(&avgPrice)
+	`, trade.Currency, trade.TradeID).Scan(&medianPrice, &sampleSize)
+	baseline.SampleSize = sampleSize
+	baseline.Median = medianPrice
 
-	if avgPrice > 0 {
-		deviation := math.Abs(trade.PricePerUnit-avgPrice) / avgPrice
+	if sampleSize >= minBaselineSamples && medianPrice > 0 {
+		baseline.Status = "ok"
+		deviation := math.Abs(trade.PricePerUnit-medianPrice) / medianPrice
 		if deviation >= 0.25 {
 			severity := "medium"
 			if deviation >= 0.50 {
@@ -528,14 +605,14 @@ func detectP2PFraud(trade *p2pTradeRequest) []*P2PTradingAlert {
 			alerts = append(alerts, &P2PTradingAlert{
 				TradeID: trade.TradeID, SellerID: trade.SellerID, BuyerID: trade.BuyerID,
 				Amount: trade.Amount, Currency: trade.Currency, AlertType: "price_deviation",
-				Severity: severity,
-				Description: fmt.Sprintf("P2P price %.8f deviates %.1f%% from 24-hour market average %.8f", trade.PricePerUnit, deviation*100, avgPrice),
-				DetectedAt: time.Now(),
+				Severity:    severity,
+				Description: fmt.Sprintf("P2P price %.8f deviates %.1f%% from 24-hour market median %.8f (n=%d, subject excluded)", trade.PricePerUnit, deviation*100, medianPrice, sampleSize),
+				DetectedAt:  time.Now(),
 			})
 		}
 	}
 
-	return alerts
+	return alerts, baseline
 }
 
 func storeP2PTrade(trade *p2pTradeRequest) error {
@@ -547,17 +624,29 @@ func storeP2PTrade(trade *p2pTradeRequest) error {
 	return err
 }
 
-func storeP2PAlerts(alerts []*P2PTradingAlert) error {
-	for _, alert := range alerts {
-		if _, err := db.Exec(`INSERT INTO p2p_trading_alerts (trade_id, seller_id, buyer_id, amount, currency, alert_type, severity, description, detected_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`, alert.TradeID, alert.SellerID, alert.BuyerID, alert.Amount, alert.Currency, alert.AlertType, alert.Severity, alert.Description, alert.DetectedAt); err != nil {
-			return err
-		}
+// storeP2PAlerts inserts all alerts in ONE multi-row statement instead of an
+// N+1 loop of round trips.
+func storeP2PAlerts(ctx context.Context, alerts []*P2PTradingAlert) error {
+	if len(alerts) == 0 {
+		return nil
 	}
-	return nil
+	var sb strings.Builder
+	sb.WriteString(`INSERT INTO p2p_trading_alerts (trade_id, seller_id, buyer_id, amount, currency, alert_type, severity, description, detected_at) VALUES `)
+	args := make([]interface{}, 0, len(alerts)*9)
+	for i, alert := range alerts {
+		if i > 0 {
+			sb.WriteByte(',')
+		}
+		base := i*9 + 1
+		fmt.Fprintf(&sb, "($%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d,$%d)", base, base+1, base+2, base+3, base+4, base+5, base+6, base+7, base+8)
+		args = append(args, alert.TradeID, alert.SellerID, alert.BuyerID, alert.Amount, alert.Currency, alert.AlertType, alert.Severity, alert.Description, alert.DetectedAt)
+	}
+	_, err := db.ExecContext(ctx, sb.String(), args...)
+	return err
 }
 
-func storeTransactionAnalysis(txn *CryptoTransaction, analysis *CryptoRiskAnalysis) {
-	_, err := db.Exec(`
+func storeTransactionAnalysis(ctx context.Context, txn *CryptoTransaction, analysis *CryptoRiskAnalysis) {
+	_, err := db.ExecContext(ctx, `
 		INSERT INTO crypto_transactions
 		(id, user_id, wallet_address, cryptocurrency, amount, transaction_type, platform, risk_score, risk_level, flagged, timestamp)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -568,6 +657,13 @@ func storeTransactionAnalysis(txn *CryptoTransaction, analysis *CryptoRiskAnalys
 	}
 }
 
+// maxBatchSize bounds the batch endpoint so one request cannot queue
+// thousands of analyses; batchWorkers bounds concurrent DB/Redis work.
+const (
+	maxBatchSize = 100
+	batchWorkers = 8
+)
+
 func batchAnalyzeTransactions(c *gin.Context) {
 	var req struct {
 		Transactions []CryptoTransaction `json:"transactions"`
@@ -577,17 +673,32 @@ func batchAnalyzeTransactions(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-
-	results := []gin.H{}
-	for _, txn := range req.Transactions {
-		analysis := performRiskAnalysis(&txn)
-		storeTransactionAnalysis(&txn, analysis)
-		results = append(results, gin.H{
-			"transaction_id": txn.ID,
-			"risk_score":     analysis.RiskScore,
-			"flagged":        analysis.Flagged,
-		})
+	if len(req.Transactions) > maxBatchSize {
+		c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("batch size exceeds limit of %d", maxBatchSize)})
+		return
 	}
+
+	ctx := c.Request.Context()
+	results := make([]gin.H, len(req.Transactions))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, batchWorkers)
+	for i := range req.Transactions {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			txn := &req.Transactions[i]
+			analysis := performRiskAnalysis(ctx, txn)
+			storeTransactionAnalysis(ctx, txn, analysis)
+			results[i] = gin.H{
+				"transaction_id": txn.ID,
+				"risk_score":     analysis.RiskScore,
+				"flagged":        analysis.Flagged,
+			}
+		}(i)
+	}
+	wg.Wait()
 
 	c.JSON(http.StatusOK, gin.H{
 		"total_analyzed": len(req.Transactions),
@@ -620,7 +731,7 @@ func getTransactionRisk(c *gin.Context) {
 
 func getWalletRisk(c *gin.Context) {
 	address := c.Param("address")
-	verification := performWalletVerification(address)
+	verification := performWalletVerification(c.Request.Context(), address)
 	c.JSON(http.StatusOK, verification)
 }
 
@@ -648,7 +759,9 @@ func blacklistWallet(c *gin.Context) {
 
 	// Invalidate cache
 	ctx := context.Background()
-	redisClient.Del(ctx, fmt.Sprintf("wallet:risk:%s", req.WalletAddress))
+	if err := redisClient.Del(ctx, fmt.Sprintf("wallet:risk:%s", req.WalletAddress)).Err(); err != nil {
+		log.Printf("redis cache invalidate failed for wallet %s: %v", req.WalletAddress, err)
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"wallet_address": req.WalletAddress,
@@ -689,11 +802,11 @@ func getExchangeStats(c *gin.Context) {
 	`, exchange).Scan(&totalTxns, &totalVolume, &flaggedCount)
 
 	c.JSON(http.StatusOK, gin.H{
-		"exchange":       exchange,
+		"exchange":           exchange,
 		"total_transactions": totalTxns,
-		"total_volume":   totalVolume,
-		"flagged_count":  flaggedCount,
-		"fraud_rate":     float64(flaggedCount) / float64(max(totalTxns, 1)),
+		"total_volume":       totalVolume,
+		"flagged_count":      flaggedCount,
+		"fraud_rate":         float64(flaggedCount) / float64(max(totalTxns, 1)),
 	})
 }
 
@@ -818,11 +931,11 @@ func getDailyReport(c *gin.Context) {
 	`, date).Scan(&totalTxns, &flaggedTxns, &totalVolume)
 
 	c.JSON(http.StatusOK, gin.H{
-		"date":              date.Format("2006-01-02"),
-		"total_transactions": totalTxns,
+		"date":                 date.Format("2006-01-02"),
+		"total_transactions":   totalTxns,
 		"flagged_transactions": flaggedTxns,
-		"total_volume":      totalVolume,
-		"fraud_rate":        float64(flaggedTxns) / float64(max(totalTxns, 1)),
+		"total_volume":         totalVolume,
+		"fraud_rate":           float64(flaggedTxns) / float64(max(totalTxns, 1)),
 	})
 }
 
@@ -846,12 +959,12 @@ func getFlaggedTransactions(c *gin.Context) {
 
 		rows.Scan(&id, &userID, &amount, &crypto, &riskScore, &timestamp)
 		transactions = append(transactions, gin.H{
-			"id":          id,
-			"user_id":     userID,
-			"amount":      amount,
+			"id":             id,
+			"user_id":        userID,
+			"amount":         amount,
 			"cryptocurrency": crypto,
-			"risk_score":  riskScore,
-			"timestamp":   timestamp,
+			"risk_score":     riskScore,
+			"timestamp":      timestamp,
 		})
 	}
 
@@ -878,9 +991,9 @@ func healthCheck(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"status":   status,
-		"database": dbHealthy,
-		"redis":    redisHealthy,
+		"status":    status,
+		"database":  dbHealthy,
+		"redis":     redisHealthy,
 		"timestamp": time.Now().Unix(),
 	})
 }
@@ -888,12 +1001,17 @@ func healthCheck(c *gin.Context) {
 // Helper functions
 
 func initDB() {
-	connStr := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=disable",
+	sslMode := getEnv("DB_SSLMODE", "require")
+	if sslMode == "disable" && !strings.EqualFold(os.Getenv("DB_ALLOW_INSECURE"), "true") {
+		log.Fatal("DB_SSLMODE=disable requires DB_ALLOW_INSECURE=true (local development only)")
+	}
+	connStr := fmt.Sprintf("host=%s port=%s user=%s password=%s dbname=%s sslmode=%s",
 		getEnv("DB_HOST", "localhost"),
 		getEnv("DB_PORT", "5432"),
 		getEnv("DB_USER", "postgres"),
 		getEnv("DB_PASSWORD", ""),
-		getEnv("DB_NAME", "fraudfusion"))
+		getEnv("DB_NAME", "fraudfusion"),
+		sslMode)
 
 	var err error
 	db, err = sql.Open("postgres", connStr)
@@ -901,11 +1019,27 @@ func initDB() {
 		log.Fatal("Failed to connect to database:", err)
 	}
 
-	if err := db.Ping(); err != nil {
+	// Bound the pool: unlimited connections can exhaust PG max_connections,
+	// and the default of 2 idle connections forces a TLS handshake per query.
+	db.SetMaxOpenConns(getEnvInt("DB_MAX_OPEN_CONNS", 25))
+	db.SetMaxIdleConns(getEnvInt("DB_MAX_IDLE_CONNS", 25))
+	db.SetConnMaxLifetime(30 * time.Minute)
+	db.SetConnMaxIdleTime(5 * time.Minute)
+
+	if err := withBackoff(func() error { return db.Ping() }); err != nil {
 		log.Fatal("Failed to ping database:", err)
 	}
 
 	log.Println("Database connection established")
+}
+
+func getEnvInt(key string, fallback int) int {
+	if value := os.Getenv(key); value != "" {
+		if n, err := strconv.Atoi(value); err == nil && n > 0 {
+			return n
+		}
+	}
+	return fallback
 }
 
 func initRedis() {
@@ -915,18 +1049,31 @@ func initRedis() {
 		DB:       0,
 	})
 
-	if err := redisClient.Ping(context.Background()).Err(); err != nil {
+	if err := withBackoff(func() error { return redisClient.Ping(context.Background()).Err() }); err != nil {
 		log.Fatal("Failed to connect to Redis:", err)
 	}
 
 	log.Println("Redis connection established")
 }
 
+// corsMiddleware applies a configurable origin allowlist (CORS_ALLOWED_ORIGINS,
+// comma-separated). When unset, no cross-origin access is permitted; the
+// previous wildcard ("*") policy was removed.
 func corsMiddleware() gin.HandlerFunc {
+	allowed := map[string]struct{}{}
+	for _, origin := range strings.Split(os.Getenv("CORS_ALLOWED_ORIGINS"), ",") {
+		if origin = strings.TrimSpace(origin); origin != "" {
+			allowed[origin] = struct{}{}
+		}
+	}
 	return func(c *gin.Context) {
-		c.Writer.Header().Set("Access-Control-Allow-Origin", "*")
-		c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		origin := c.GetHeader("Origin")
+		if _, ok := allowed[origin]; ok {
+			c.Writer.Header().Set("Access-Control-Allow-Origin", origin)
+			c.Writer.Header().Set("Vary", "Origin")
+			c.Writer.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
+			c.Writer.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		}
 
 		if c.Request.Method == "OPTIONS" {
 			c.AbortWithStatus(http.StatusNoContent)
@@ -937,18 +1084,7 @@ func corsMiddleware() gin.HandlerFunc {
 	}
 }
 
-func authMiddleware() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		token := c.GetHeader("Authorization")
-		if token == "" {
-			c.JSON(http.StatusUnauthorized, gin.H{"error": "Authorization header required"})
-			c.Abort()
-			return
-		}
-
-		c.Next()
-	}
-}
+// authMiddleware is implemented in auth.go (Keycloak token introspection, fail-closed).
 
 func getEnv(key, defaultValue string) string {
 	if value := os.Getenv(key); value != "" {

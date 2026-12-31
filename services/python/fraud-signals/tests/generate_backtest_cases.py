@@ -1,0 +1,288 @@
+"""Generate fixtures/backtest_cases.jsonl — a small labeled dataset for the
+backtest harness. These are SYNTHETIC reference cases with hand-assigned
+labels: they demonstrate the harness and give a baseline reading, they are
+NOT a substitute for backtesting on real production fraud data.
+
+Regenerate: python3 tests/generate_backtest_cases.py
+"""
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+NOW = datetime(2026, 10, 30, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def ev(days_ago, **payload):
+    return {"payload": payload,
+            "created_at": (NOW - timedelta(days=days_ago)).isoformat()}
+
+
+CASES = [
+    # --- app_scam ---
+    {"detector": "app_scam", "label": "fraud",
+     "payload": {"payee_is_new": True, "payee_age_hours": 0.3,
+                 "amount_ngn": 800_000, "customer_avg_amount": 12_000,
+                 "session_seconds": 25, "device_is_new": True,
+                 "payee_mule_score": 0.7}, "history": []},
+    {"detector": "app_scam", "label": "fraud",
+     "payload": {"payee_is_new": True, "payee_age_hours": 0.8,
+                 "amount_ngn": 300_000, "customer_avg_amount": 20_000,
+                 "session_seconds": 30}, "history": [ev(1)]},
+    {"detector": "app_scam", "label": "legit",
+     "payload": {"payee_is_new": False, "amount_ngn": 15_000,
+                 "customer_avg_amount": 12_000, "session_seconds": 180},
+     "history": [ev(1)]},
+    {"detector": "app_scam", "label": "legit",
+     "payload": {"payee_is_new": True, "payee_age_hours": 48,
+                 "amount_ngn": 9_000, "customer_avg_amount": 10_000,
+                 "session_seconds": 240}, "history": [ev(1)]},
+    # --- mule ---
+    {"detector": "mule", "label": "fraud", "payload": {},
+     "history": [ev(1, direction="in", amount_ngn=100_000, counterparty=f"s{i}")
+                 for i in range(6)]
+                + [ev(0.5, direction="out", amount_ngn=95_000, counterparty=f"x{i}")
+                   for i in range(6)]},
+    {"detector": "mule", "label": "fraud",
+     "payload": {"dormant_days_before": 180, "shared_device_accounts": 5},
+     "history": [ev(0.2, direction="in", amount_ngn=50_000, counterparty="a"),
+                 ev(0.1, direction="out", amount_ngn=48_000, counterparty="b")]},
+    {"detector": "mule", "label": "legit", "payload": {},
+     "history": [ev(2, direction="in", amount_ngn=250_000, counterparty="employer"),
+                 ev(1, direction="out", amount_ngn=8_000, counterparty="shop"),
+                 ev(0.5, direction="out", amount_ngn=12_000, counterparty="pharmacy")]},
+    {"detector": "mule", "label": "legit", "payload": {},
+     "history": [ev(1, direction="in", amount_ngn=40_000, counterparty="friend"),
+                 ev(0.8, direction="out", amount_ngn=5_000, counterparty="cafe")]},
+    # --- agent ---
+    {"detector": "agent", "label": "fraud",
+     "payload": {"baseline_tx_per_day": 2, "float_mismatch_ngn": 300_000,
+                 "distance_from_registered_km": 15},
+     "history": [ev(0.05, type="cash_out", amount_ngn=47_500) for _ in range(4)]
+                + [ev(0.02, type="cash_in", amount_ngn=10_000) for _ in range(4)]},
+    {"detector": "agent", "label": "fraud",
+     "payload": {"baseline_tx_per_day": 1},
+     "history": [ev(0.05, type="cash_out", amount_ngn=49_000) for _ in range(3)]},
+    {"detector": "agent", "label": "legit",
+     "payload": {"baseline_tx_per_day": 20, "distance_from_registered_km": 0.5},
+     "history": [ev(0.05, type="cash_out", amount_ngn=20_000),
+                 ev(0.04, type="cash_in", amount_ngn=30_000),
+                 ev(0.03, type="cash_out", amount_ngn=15_000)]},
+    {"detector": "agent", "label": "legit",
+     "payload": {"baseline_tx_per_day": 8},
+     "history": [ev(0.05, type="cash_out", amount_ngn=60_000),
+                 ev(0.04, type="cash_in", amount_ngn=25_000)]},
+    # --- loan_stacking ---
+    {"detector": "loan_stacking", "label": "fraud",
+     "payload": {"thin_file": True, "first_payment_default": True},
+     "history": [ev(2, lender_id=f"lender{i}") for i in range(4)]},
+    {"detector": "loan_stacking", "label": "fraud",
+     "payload": {"document_authenticity_score": 78},
+     "history": [ev(3, lender_id="l1"), ev(2, lender_id="l2"),
+                 ev(1, lender_id="l3")]},
+    {"detector": "loan_stacking", "label": "legit", "payload": {},
+     "history": [ev(3, lender_id="l1"), ev(2, lender_id="l1")]},
+    {"detector": "loan_stacking", "label": "legit", "payload": {"thin_file": False},
+     "history": [ev(10, lender_id="l1"), ev(9, lender_id="l2")]},
+    # --- issuance ---
+    {"detector": "issuance", "label": "fraud",
+     "payload": {"peer_officer_mean_per_day": 5, "peer_officer_std_per_day": 2,
+                 "issued_hour_local": 23, "registry_survey_mismatch": True},
+     "history": [ev(0.02, certificate=f"C{i}") for i in range(20)]},
+    {"detector": "issuance", "label": "fraud",
+     "payload": {"sequence_gap": True, "registry_survey_mismatch": True,
+                 "issued_hour_local": 3},
+     "history": []},
+    {"detector": "issuance", "label": "legit",
+     "payload": {"peer_officer_mean_per_day": 5, "peer_officer_std_per_day": 2,
+                 "issued_hour_local": 10},
+     "history": [ev(0.02, certificate="C1") for _ in range(4)]},
+    {"detector": "issuance", "label": "legit",
+     "payload": {"peer_officer_mean_per_day": 6, "peer_officer_std_per_day": 3,
+                 "issued_hour_local": 14},
+     "history": [ev(0.02, certificate="C1") for _ in range(6)]},
+    # --- channel ---
+    {"detector": "channel", "label": "fraud",
+     "payload": {"channel": "ussd", "sim_change_hours": 2,
+                 "alert_integrity_fail": True}, "history": []},
+    {"detector": "channel", "label": "fraud",
+     "payload": {"channel": "ussd", "sim_change_hours": 10,
+                 "imei_is_new": True, "amount_ngn": 400_000,
+                 "phone_tenure_days": 12}, "history": []},
+    {"detector": "channel", "label": "legit",
+     "payload": {"channel": "ussd", "sim_change_hours": 400,
+                 "phone_tenure_days": 900}, "history": []},
+    {"detector": "channel", "label": "legit",
+     "payload": {"channel": "app", "imei_is_new": False,
+                 "amount_ngn": 30_000, "phone_tenure_days": 200}, "history": []},
+    # --- ghost_payroll ---
+    {"detector": "ghost_payroll", "label": "fraud",
+     "payload": {"employee_id": "e1", "bank_account_hash": "A",
+                 "identity_hash": "X", "account_dormant_except_salary": True},
+     "history": [ev(1, employee_id="e2", bank_account_hash="A", identity_hash="X"),
+                 ev(1, employee_id="e3", bank_account_hash="A", identity_hash="Y")]},
+    {"detector": "ghost_payroll", "label": "fraud",
+     "payload": {"employee_id": "e9", "deceased_registry_hit": True},
+     "history": []},
+    {"detector": "ghost_payroll", "label": "legit",
+     "payload": {"employee_id": "e1", "bank_account_hash": "A",
+                 "identity_hash": "X"},
+     "history": [ev(1, employee_id="e2", bank_account_hash="B", identity_hash="Y"),
+                 ev(1, employee_id="e3", bank_account_hash="C", identity_hash="Z")]},
+    {"detector": "ghost_payroll", "label": "legit",
+     "payload": {"employee_id": "e1", "bank_account_hash": "A",
+                 "identity_hash": "X"},
+     "history": []},
+    # --- subsidy ---
+    {"detector": "subsidy", "label": "fraud",
+     "payload": {"farm_hectares": 1, "claim_ngn": 900_000,
+                 "farm_geocode_outside_lga": True,
+                 "no_field_activity_evidence": True,
+                 "claim_id": "c1", "identity_hash": "X"},
+     "history": [ev(1, claim_id="c2", identity_hash="X")]},
+    {"detector": "subsidy", "label": "fraud",
+     "payload": {"farm_hectares": 0.5, "claim_ngn": 400_000,
+                 "claim_id": "c9", "identity_hash": "Z"},
+     "history": [ev(1, claim_id="c8", identity_hash="Z")]},
+    {"detector": "subsidy", "label": "legit",
+     "payload": {"farm_hectares": 4, "claim_ngn": 300_000,
+                 "claim_id": "c1", "identity_hash": "X"}, "history": []},
+    {"detector": "subsidy", "label": "legit",
+     "payload": {"farm_hectares": 10, "claim_ngn": 1_000_000,
+                 "claim_id": "c2", "identity_hash": "Y"},
+     "history": [ev(1, claim_id="c3", identity_hash="Q")]},
+    # --- Round 29 detectors (1 fraud + 1 legit each) ---
+    {"detector": "bec", "label": "fraud",
+     "payload": {"payee_account_changed_recently": True,
+                 "account_change_to_payment_hours": 20,
+                 "sender_domain_distance": 1, "reply_to_differs": True},
+     "history": [ev(30, invoice_ref="INV-1201")]},
+    {"detector": "bec", "label": "legit",
+     "payload": {"amount_ngn": 900_000, "invoice_avg_amount": 1_000_000},
+     "history": [ev(30, invoice_ref="INV-1201"), ev(20, invoice_ref="INV-1202")]},
+    {"detector": "bust_out", "label": "fraud",
+     "payload": {"utilization_pct": 98, "tenure_months": 14,
+                 "utilization_slope_3m": 30, "new_credit_inquiries_90d": 6},
+     "history": [ev(30 * i, utilization_pct=20 + i * 5) for i in range(12, 0, -1)]},
+    {"detector": "bust_out", "label": "legit",
+     "payload": {"utilization_pct": 35, "tenure_months": 30},
+     "history": [ev(30 * i, utilization_pct=35) for i in range(12, 0, -1)]},
+    {"detector": "synthetic_identity", "label": "fraud",
+     "payload": {"credit_file_age_days": 120, "id_issue_days": 200,
+                 "piggyback_accounts": 3, "no_digital_footprint": True},
+     "history": []},
+    {"detector": "synthetic_identity", "label": "legit",
+     "payload": {"credit_file_age_days": 2000, "id_issue_days": 2600,
+                 "phone_tenure_days": 1500}, "history": []},
+    {"detector": "procurement", "label": "fraud",
+     "payload": {"vendor_bank_matches_employee": True,
+                 "contract_value_ngn": 6_000_000, "vendor_age_days": 30},
+     "history": []},
+    {"detector": "procurement", "label": "legit",
+     "payload": {"contract_value_ngn": 6_000_000, "vendor_age_days": 1200,
+                 "single_bid_contract": False},
+     "history": [ev(20, amount_ngn=2_000_000, vendor_id="v1")]},
+    {"detector": "promo_abuse", "label": "fraud",
+     "payload": {"promo_id": "P1", "account_id": "a9", "device_hash": "d1",
+                 "account_age_hours": 3, "referral_cycle": True},
+     "history": [ev(0.1, promo_id="P1", account_id="a1", device_hash="d1"),
+                 ev(0.1, promo_id="P1", account_id="a2", device_hash="d1")]},
+    {"detector": "promo_abuse", "label": "legit",
+     "payload": {"promo_id": "P1", "account_id": "a9", "device_hash": "d9",
+                 "account_age_hours": 500},
+     "history": [ev(0.2, promo_id="P1", account_id="a1", device_hash="d1")]},
+    {"detector": "tbml", "label": "fraud",
+     "payload": {"invoice_vs_benchmark_pct": 45,
+                 "payment_goods_route_mismatch": True,
+                 "counterparty_age_days": 60},
+     "history": [ev(90, invoice_ref="T-1")]},
+    {"detector": "tbml", "label": "legit",
+     "payload": {"invoice_vs_benchmark_pct": 3, "counterparty_age_days": 900},
+     "history": [ev(90, invoice_ref="T-1")]},
+    {"detector": "insurance_claim", "label": "fraud",
+     "payload": {"claimant_id": "c9", "provider_id": "clinic-7",
+                 "location": "berger-yard", "incident_date": "2026-10-29",
+                 "policy_age_days": 9},
+     "history": [ev(20, claimant_id="c9"), ev(100, claimant_id="c9"),
+                 ev(200, claimant_id="c9"),
+                 ev(15, claimant_id="c1", provider_id="clinic-7"),
+                 ev(15, claimant_id="c2", provider_id="clinic-7"),
+                 ev(15, claimant_id="c3", provider_id="clinic-7"),
+                 ev(15, claimant_id="c4", provider_id="clinic-7"),
+                 ev(15, claimant_id="c5", provider_id="clinic-7")]},
+    {"detector": "insurance_claim", "label": "legit",
+     "payload": {"claimant_id": "c9", "provider_id": "clinic-1",
+                 "policy_age_days": 500},
+     "history": [ev(100, claimant_id="c1", provider_id="clinic-2")]},
+    {"detector": "telco", "label": "fraud",
+     "payload": {"concurrent_calls": 10, "kyc_mismatch": True},
+     "history": [ev(0.1, type="call", destination_tier="intl_premium",
+                    duration_s=200, imei="imei-1") for _ in range(55)]},
+    {"detector": "telco", "label": "legit",
+     "payload": {"concurrent_calls": 1},
+     "history": [ev(0.2, type="call", destination_tier="local",
+                    duration_s=180, imei="imei-1") for _ in range(4)]},
+    {"detector": "tax_vat", "label": "fraud",
+     "payload": {"entity_age_days": 70, "period_turnover_ngn": 120_000_000,
+                 "input_output_mismatch_pct": 60,
+                 "supplier_chain_gap": True},
+     "history": [ev(30, filing="vat")]},
+    {"detector": "tax_vat", "label": "legit",
+     "payload": {"entity_age_days": 3000, "period_turnover_ngn": 8_000_000,
+                 "input_output_mismatch_pct": 2},
+     "history": [ev(30, filing="vat")]},
+    {"detector": "romance_scam", "label": "fraud",
+     "payload": {"counterparty": "cp-1", "relationship_age_days": 45,
+                 "crypto_offramp_destination": True},
+     "history": [ev(0.8, direction="out", amount_ngn=150_000, counterparty="cp-1"),
+                 ev(0.6, direction="out", amount_ngn=300_000, counterparty="cp-1"),
+                 ev(0.4, direction="out", amount_ngn=450_000, counterparty="cp-1"),
+                 ev(0.2, direction="out", amount_ngn=600_000, counterparty="cp-1")]},
+    {"detector": "romance_scam", "label": "legit",
+     "payload": {"counterparty": "rent-landlord"},
+     "history": [ev(0.9, direction="out", amount_ngn=250_000,
+                    counterparty="rent-landlord"),
+                 ev(0.4, direction="out", amount_ngn=250_000,
+                    counterparty="rent-landlord")]},
+    {"detector": "ad_fraud", "label": "fraud",
+     "payload": {"device_hash": "d-bot", "device_fingerprint_inconsistent": True,
+                 "emulator_signature": True, "ip_datacenter": True},
+     "history": [ev(0.05, device_hash=f"db{i % 2}", click_to_install_s=2.0)
+                 for i in range(12)]},
+    {"detector": "ad_fraud", "label": "legit",
+     "payload": {"device_hash": "d-human"},
+     "history": [ev(0.1, device_hash=f"dh{i}", click_to_install_s=140.0)
+                 for i in range(12)]},
+    {"detector": "card_atm", "label": "fraud",
+     "payload": {"speed_kmh_since_last": 3200, "atm_fraud_reports_7d": 4},
+     "history": [ev(0.05, amount_ngn=150_000, atm_id="atm-1")]},
+    {"detector": "card_atm", "label": "legit",
+     "payload": {"speed_kmh_since_last": 25},
+     "history": [ev(0.05, amount_ngn=20_000, atm_id="atm-1")]},
+    # --- behavioral (baseline z-score anomaly) ---
+    {"detector": "behavioral", "label": "fraud",
+     "payload": {"amount_ngn": 950_000},
+     "history": [ev(i * 0.1, amount_ngn=10_000 + (i % 3) * 400)
+                 for i in range(12)]},
+    {"detector": "behavioral", "label": "legit",
+     "payload": {"amount_ngn": 10_400},
+     "history": [ev(i * 0.1, amount_ngn=10_000 + (i % 3) * 400)
+                 for i in range(12)]},
+]
+
+
+def main():
+    dest = os.path.join(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__))), "fixtures", "backtest_cases.jsonl")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    with open(dest, "w") as fh:
+        for c in CASES:
+            # pin the evaluation instant so replays are wall-clock immune
+            fh.write(json.dumps({**c, "as_of": NOW.isoformat()}) + "\n")
+    print(f"wrote {len(CASES)} labeled cases -> {dest}")
+
+
+if __name__ == "__main__":
+    main()

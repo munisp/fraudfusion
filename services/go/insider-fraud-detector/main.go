@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -40,9 +43,9 @@ type unusualActivityRequest struct {
 }
 
 type dataExfiltrationRequest struct {
-	TenantID   string `json:"tenant_id" binding:"required"`
-	EmployeeID string `json:"employee_id" binding:"required"`
-	DataVolume int64  `json:"data_volume" binding:"gte=0"`
+	TenantID    string `json:"tenant_id" binding:"required"`
+	EmployeeID  string `json:"employee_id" binding:"required"`
+	DataVolume  int64  `json:"data_volume" binding:"gte=0"`
 	Destination string `json:"destination" binding:"required"`
 }
 
@@ -53,8 +56,12 @@ type collusionRequest struct {
 
 type keycloakClient struct {
 	serverURL, realm, clientID, clientSecret string
-	httpClient                                *http.Client
-	roles                                     map[string]struct{}
+	httpClient                               *http.Client
+	roles                                    map[string]struct{}
+
+	cacheMu  sync.Mutex
+	cache    map[string]*introspectCacheEntry
+	inflight map[string]*introspectCall
 }
 
 type app struct {
@@ -99,6 +106,15 @@ func main() {
 	api.POST("/detect-collusion", application.detectCollusion)
 	api.GET("/alerts", application.getAlerts)
 	api.GET("/employee-risk-score/:employee_id", application.getEmployeeRiskScore)
+
+	// Insider-threat program endpoints (see docs/INSIDER_THREAT_PROGRAM.md).
+	insider := router.Group("/v1/insider")
+	insider.Use(application.authenticate())
+	insider.POST("/sod-check", application.sodCheck)
+	insider.POST("/collusion-graph", application.collusionGraph)
+	insider.POST("/ghost-vendor", application.ghostVendor)
+	insider.POST("/payroll-padding", application.payrollPadding)
+	insider.POST("/expense-abuse", application.expenseAbuse)
 
 	server := &http.Server{Addr: envOr("LISTEN_ADDR", ":8090"), Handler: router, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second}
 	log.Printf("%s listening on %s", serviceName, server.Addr)
@@ -241,7 +257,7 @@ func (a *app) detectAuthorizationAbuse(c *gin.Context) {
 		score += 25
 		factors = append(factors, "multiple_source_ips")
 	}
-	if event.Timestamp.Hour() < 6 || event.Timestamp.Hour() > 22 {
+	if loadAfterHoursPolicy().isAfterHours(event.Timestamp) {
 		score += 20
 		factors = append(factors, "after_hours_privileged_action")
 	}
@@ -251,6 +267,33 @@ func (a *app) detectAuthorizationAbuse(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"employee_id": event.EmployeeID, "abuse_detected": score >= 60, "risk_score": score, "risk_level": riskLevel(score), "factors": factors, "privileged_actions_last_24h": privilegedActions, "evaluated_at": time.Now().UTC().Format(time.RFC3339)})
+}
+
+// collusionMinSharedResources is the number of distinct privileged resources
+// that must be shared by 2+ employees before collusion is flagged.
+// Configurable via COLLUSION_MIN_SHARED_RESOURCES (default 2).
+func collusionMinSharedResources() int {
+	if raw := strings.TrimSpace(os.Getenv("COLLUSION_MIN_SHARED_RESOURCES")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 1 {
+			return n
+		}
+	}
+	return 2
+}
+
+// collusionOutcome is the pure decision: collusion requires at least
+// minShared distinct privileged resources shared by 2+ employees; a single
+// shared resource is normal teamwork and scores 0 with no alert.
+func collusionOutcome(sharedResourceCount, minShared int) (detected bool, score int, factors []string) {
+	factors = []string{}
+	if sharedResourceCount >= minShared {
+		return true, min(100, sharedResourceCount*35),
+			[]string{fmt.Sprintf("shared_privileged_resource_access: %d distinct resources (threshold %d)", sharedResourceCount, minShared)}
+	}
+	if sharedResourceCount > 0 {
+		factors = append(factors, fmt.Sprintf("shared privileged resources below collusion threshold (%d < %d) - no alert", sharedResourceCount, minShared))
+	}
+	return false, 0, factors
 }
 
 func (a *app) detectCollusion(c *gin.Context) {
@@ -265,18 +308,20 @@ func (a *app) detectCollusion(c *gin.Context) {
 		internalError(c, err)
 		return
 	}
-	score := min(100, sharedResourceCount*35)
-	factors := []string{}
-	if sharedResourceCount > 0 {
-		factors = append(factors, "shared_privileged_resource_access")
-	}
-	for _, employeeID := range req.EmployeeIDs {
-		if err := a.persistEventAndAlert(ctx, req.TenantID, employeeID, "collusion_analysis", score, factors, actor(c)); err != nil {
-			internalError(c, err)
-			return
+	// Collusion requires at least COLLUSION_MIN_SHARED_RESOURCES distinct
+	// privileged resources shared by 2+ employees (default 2): a single shared
+	// resource is normal teamwork, not a collusion signal.
+	minShared := collusionMinSharedResources()
+	collusionDetected, score, factors := collusionOutcome(sharedResourceCount, minShared)
+	if collusionDetected {
+		for _, employeeID := range req.EmployeeIDs {
+			if err := a.persistEventAndAlert(ctx, req.TenantID, employeeID, "collusion_analysis", score, factors, actor(c)); err != nil {
+				internalError(c, err)
+				return
+			}
 		}
 	}
-	c.JSON(http.StatusOK, gin.H{"employees": req.EmployeeIDs, "collusion_detected": score >= 35, "risk_score": score, "risk_level": riskLevel(score), "shared_resource_count": sharedResourceCount, "factors": factors, "evaluated_at": time.Now().UTC().Format(time.RFC3339)})
+	c.JSON(http.StatusOK, gin.H{"employees": req.EmployeeIDs, "collusion_detected": collusionDetected, "risk_score": score, "risk_level": riskLevel(score), "shared_resource_count": sharedResourceCount, "collusion_min_shared_resources": minShared, "factors": factors, "evaluated_at": time.Now().UTC().Format(time.RFC3339)})
 }
 
 func (a *app) getAlerts(c *gin.Context) {
@@ -336,10 +381,85 @@ func (a *app) getEmployeeRiskScore(c *gin.Context) {
 
 type history struct{ total, afterHours, privileged int }
 
+// --- After-hours policy (time-zone explicit, weekend-aware, configurable) ---
+//
+// Previously "after hours" meant Hour() < 6 || Hour() > 22 evaluated in
+// whatever timezone the timestamp/server/DB session happened to carry, and
+// weekends were ignored. The policy is now explicit:
+//   - timezone: AFTER_HOURS_TIMEZONE (default Africa/Lagos — the platform's
+//     primary operations timezone; WAT, UTC+1, no DST)
+//   - business window: [AFTER_HOURS_BUSINESS_START, AFTER_HOURS_BUSINESS_END)
+//     local hours, defaults 06:00-22:00; outside that window = after hours
+//   - weekends: AFTER_HOURS_WEEKEND_ALL_DAY (default true) treats Saturday
+//     and Sunday (local) as after hours all day
+// The same policy is applied in Go (event timestamps) and in SQL (history
+// aggregates) via AT TIME ZONE so both paths agree.
+
+type afterHoursPolicy struct {
+	Timezone      string
+	BusinessStart int // inclusive local hour, default 6
+	BusinessEnd   int // exclusive local hour, default 22
+	WeekendAllDay bool
+}
+
+func loadAfterHoursPolicy() afterHoursPolicy {
+	p := afterHoursPolicy{
+		Timezone:      strings.TrimSpace(os.Getenv("AFTER_HOURS_TIMEZONE")),
+		BusinessStart: 6,
+		BusinessEnd:   22,
+		WeekendAllDay: true,
+	}
+	if p.Timezone == "" {
+		p.Timezone = "Africa/Lagos"
+	}
+	if _, err := time.LoadLocation(p.Timezone); err != nil {
+		log.Printf("invalid AFTER_HOURS_TIMEZONE %q (%v), using Africa/Lagos", p.Timezone, err)
+		p.Timezone = "Africa/Lagos"
+	}
+	if raw := strings.TrimSpace(os.Getenv("AFTER_HOURS_BUSINESS_START")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 0 && n <= 23 {
+			p.BusinessStart = n
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("AFTER_HOURS_BUSINESS_END")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 1 && n <= 24 {
+			p.BusinessEnd = n
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("AFTER_HOURS_WEEKEND_ALL_DAY")); raw != "" {
+		p.WeekendAllDay = !strings.EqualFold(raw, "false")
+	}
+	return p
+}
+
+// isAfterHours reports whether ts falls outside the configured business
+// window in the configured timezone (or on a weekend when WeekendAllDay).
+func (p afterHoursPolicy) isAfterHours(ts time.Time) bool {
+	loc, err := time.LoadLocation(p.Timezone)
+	if err != nil {
+		loc = time.UTC // LoadLocation was validated at load time; belt-and-braces
+	}
+	local := ts.In(loc)
+	if p.WeekendAllDay {
+		if wd := local.Weekday(); wd == time.Saturday || wd == time.Sunday {
+			return true
+		}
+	}
+	h := local.Hour()
+	return h < p.BusinessStart || h >= p.BusinessEnd
+}
+
 func (a *app) accessHistory(ctx context.Context, tenantID, employeeID string, hours int) (history, error) {
 	interval := fmt.Sprintf("%d hours", hours)
 	var value history
-	err := a.db.QueryRow(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE EXTRACT(HOUR FROM created_at) < 6 OR EXTRACT(HOUR FROM created_at) > 22), COUNT(*) FILTER (WHERE resource IN ('customer_database','financial_records','ledger','kyc_documents')) FROM privileged_access_logs WHERE tenant_id=$1 AND employee_id=$2 AND created_at >= NOW() - $3::interval`, tenantID, employeeID, interval).Scan(&value.total, &value.afterHours, &value.privileged)
+	policy := loadAfterHoursPolicy()
+	// Weekend clause is static SQL built from the validated policy (no user
+	// input); hour bounds and timezone are bound parameters.
+	weekendClause := ""
+	if policy.WeekendAllDay {
+		weekendClause = " OR EXTRACT(ISODOW FROM created_at AT TIME ZONE $4) >= 6"
+	}
+	err := a.db.QueryRow(ctx, `SELECT COUNT(*), COUNT(*) FILTER (WHERE EXTRACT(HOUR FROM created_at AT TIME ZONE $4) < $5 OR EXTRACT(HOUR FROM created_at AT TIME ZONE $4) >= $6`+weekendClause+`), COUNT(*) FILTER (WHERE resource IN ('customer_database','financial_records','ledger','kyc_documents')) FROM privileged_access_logs WHERE tenant_id=$1 AND employee_id=$2 AND created_at >= NOW() - $3::interval`, tenantID, employeeID, interval, policy.Timezone, policy.BusinessStart, policy.BusinessEnd).Scan(&value.total, &value.afterHours, &value.privileged)
 	return value, err
 }
 
@@ -391,12 +511,13 @@ func (a *app) authenticate() gin.HandlerFunc {
 			return
 		}
 		c.Set("subject", subject)
+		c.Set("roles", a.keycloak.roleSet(claims))
 		c.Next()
 	}
 }
 
 func newKeycloakClient() (*keycloakClient, error) {
-	client := &keycloakClient{serverURL: strings.TrimRight(requiredEnv("KEYCLOAK_URL"), "/"), realm: requiredEnv("KEYCLOAK_REALM"), clientID: requiredEnv("KEYCLOAK_CLIENT_ID"), clientSecret: requiredEnv("KEYCLOAK_CLIENT_SECRET"), httpClient: &http.Client{Timeout: 5 * time.Second}, roles: map[string]struct{}{}}
+	client := &keycloakClient{serverURL: strings.TrimRight(requiredEnv("KEYCLOAK_URL"), "/"), realm: requiredEnv("KEYCLOAK_REALM"), clientID: requiredEnv("KEYCLOAK_CLIENT_ID"), clientSecret: requiredEnv("KEYCLOAK_CLIENT_SECRET"), httpClient: &http.Client{Timeout: 5 * time.Second}, roles: map[string]struct{}{}, cache: make(map[string]*introspectCacheEntry), inflight: make(map[string]*introspectCall)}
 	for _, role := range strings.Split(envOr("KEYCLOAK_REQUIRED_ROLES", "fraud_analyst,fraud_operator,admin"), ",") {
 		if role = strings.TrimSpace(role); role != "" {
 			client.roles[role] = struct{}{}
@@ -405,50 +526,294 @@ func newKeycloakClient() (*keycloakClient, error) {
 	return client, nil
 }
 
+
+const (
+	// introspectCacheTTL takes the Keycloak round trip (10-40ms) off every
+	// authenticated request; revocation lag is bounded by the TTL.
+	introspectCacheTTL = 45 * time.Second
+	// introspectNegTTL bounds reuse of failed/inactive results.
+	introspectNegTTL      = 5 * time.Second
+	introspectCacheMaxLen = 10000
+)
+
+type introspectCacheEntry struct {
+	claims    map[string]interface{}
+	err       error
+	expiresAt time.Time
+}
+
+// introspectCall deduplicates concurrent introspection misses for the same
+// token (singleflight): followers wait on done and share the leader's result.
+type introspectCall struct {
+	done   chan struct{}
+	claims map[string]interface{}
+	err    error
+}
+
+// introspect validates the token through a bounded TTL cache keyed by the
+// SHA-256 of the token (the raw token is never a map key) with singleflight
+// dedup on misses. Only a cold cache reaches Keycloak.
 func (k *keycloakClient) introspect(ctx context.Context, token string) (map[string]interface{}, error) {
+	if token == "" {
+		return nil, fmt.Errorf("empty access token")
+	}
+	sum := sha256.Sum256([]byte(token))
+	key := hex.EncodeToString(sum[:])
+
+	k.cacheMu.Lock()
+	if entry, ok := k.cache[key]; ok && time.Now().Before(entry.expiresAt) {
+		k.cacheMu.Unlock()
+		return entry.claims, entry.err
+	}
+	if call, ok := k.inflight[key]; ok {
+		k.cacheMu.Unlock()
+		select {
+		case <-call.done:
+			return call.claims, call.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &introspectCall{done: make(chan struct{})}
+	k.inflight[key] = call
+	k.cacheMu.Unlock()
+
+	claims, err := k.introspectUncached(ctx, token)
+	ttl := introspectCacheTTL
+	if err != nil {
+		ttl = introspectNegTTL
+	}
+
+	k.cacheMu.Lock()
+	if len(k.cache) >= introspectCacheMaxLen {
+		now := time.Now()
+		for ck, e := range k.cache {
+			if now.After(e.expiresAt) {
+				delete(k.cache, ck)
+			}
+		}
+	}
+	if len(k.cache) < introspectCacheMaxLen {
+		k.cache[key] = &introspectCacheEntry{claims: claims, err: err, expiresAt: time.Now().Add(ttl)}
+	}
+	delete(k.inflight, key)
+	call.claims, call.err = claims, err
+	close(call.done)
+	k.cacheMu.Unlock()
+	return claims, err
+}
+
+func (k *keycloakClient) introspectUncached(ctx context.Context, token string) (map[string]interface{}, error) {
 	form := url.Values{"token": {token}, "client_id": {k.clientID}, "client_secret": {k.clientSecret}}
 	endpoint := fmt.Sprintf("%s/realms/%s/protocol/openid-connect/token/introspect", k.serverURL, url.PathEscape(k.realm))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewBufferString(form.Encode()))
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	resp, err := k.httpClient.Do(req)
-	if err != nil { return nil, err }
+	if err != nil {
+		return nil, err
+	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil { return nil, err }
-	if resp.StatusCode != http.StatusOK { return nil, fmt.Errorf("introspection status %d", resp.StatusCode) }
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("introspection status %d", resp.StatusCode)
+	}
 	claims := map[string]interface{}{}
-	if err := json.Unmarshal(body, &claims); err != nil { return nil, err }
-	if active, ok := claims["active"].(bool); !ok || !active { return nil, fmt.Errorf("inactive token") }
+	if err := json.Unmarshal(body, &claims); err != nil {
+		return nil, err
+	}
+	if active, ok := claims["active"].(bool); !ok || !active {
+		return nil, fmt.Errorf("inactive token")
+	}
 	return claims, nil
+}
+
+// roleSet extracts every realm/client role from introspection claims for
+// per-endpoint role gates (hasAnyRole).
+func (k *keycloakClient) roleSet(claims map[string]interface{}) map[string]struct{} {
+	out := map[string]struct{}{}
+	read := func(value interface{}) {
+		if values, ok := value.([]interface{}); ok {
+			for _, item := range values {
+				if role, ok := item.(string); ok {
+					out[role] = struct{}{}
+				}
+			}
+		}
+		if values, ok := value.([]string); ok {
+			for _, role := range values {
+				out[role] = struct{}{}
+			}
+		}
+	}
+	read(claims["roles"])
+	if realm, ok := claims["realm_access"].(map[string]interface{}); ok {
+		read(realm["roles"])
+	}
+	return out
 }
 
 func (k *keycloakClient) authorized(claims map[string]interface{}) bool {
 	readRoles := func(value interface{}) []string {
 		output := []string{}
-		if values, ok := value.([]interface{}); ok { for _, item := range values { if role, ok := item.(string); ok { output = append(output, role) } } }
-		if values, ok := value.([]string); ok { output = append(output, values...) }
+		if values, ok := value.([]interface{}); ok {
+			for _, item := range values {
+				if role, ok := item.(string); ok {
+					output = append(output, role)
+				}
+			}
+		}
+		if values, ok := value.([]string); ok {
+			output = append(output, values...)
+		}
 		return output
 	}
-	for _, role := range readRoles(claims["roles"]) { if _, ok := k.roles[role]; ok { return true } }
-	if realm, ok := claims["realm_access"].(map[string]interface{}); ok { for _, role := range readRoles(realm["roles"]) { if _, ok := k.roles[role]; ok { return true } } }
+	for _, role := range readRoles(claims["roles"]) {
+		if _, ok := k.roles[role]; ok {
+			return true
+		}
+	}
+	if realm, ok := claims["realm_access"].(map[string]interface{}); ok {
+		for _, role := range readRoles(realm["roles"]) {
+			if _, ok := k.roles[role]; ok {
+				return true
+			}
+		}
+	}
 	return false
 }
 
-func maxBody(limit int64) gin.HandlerFunc { return func(c *gin.Context) { c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit); c.Next() } }
-func bindJSON(c *gin.Context, target interface{}) bool { if err := c.ShouldBindJSON(target); err != nil { c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request", "detail": err.Error()}); return false }; return true }
-func tenantFromHeader(c *gin.Context) (string, bool) { tenant := strings.TrimSpace(c.GetHeader("X-Tenant-ID")); if tenant == "" { c.JSON(http.StatusBadRequest, gin.H{"error": "X-Tenant-ID header required"}); return "", false }; return tenant, true }
-func tenantMatches(c *gin.Context, tenantID string) bool { tenant, ok := tenantFromHeader(c); if !ok { return false }; if tenant != tenantID { c.JSON(http.StatusForbidden, gin.H{"error": "tenant ID does not match request context"}); return false }; return true }
-func actor(c *gin.Context) string { value, _ := c.Get("subject"); subject, _ := value.(string); return subject }
-func riskLevel(score int) string { if score >= 70 { return "critical" }; if score >= 50 { return "high" }; if score >= 30 { return "medium" }; return "low" }
-func accessRisk(event accessEvent, history history) (int, []string) { score := 0; flags := []string{}; if event.Timestamp.Hour() < 6 || event.Timestamp.Hour() > 22 { score += 20; flags = append(flags, "after_hours_access") }; if isPrivileged(event.Resource) { score += 20; flags = append(flags, "privileged_resource_access") }; if history.total >= 20 { score += 25; flags = append(flags, "high_access_velocity") }; if history.privileged >= 10 { score += 20; flags = append(flags, "repeated_privileged_access") }; return min(100, score), flags }
-func isPrivileged(resource string) bool { switch resource { case "customer_database", "financial_records", "ledger", "kyc_documents": return true }; return false }
-func isExternalDestination(destination string) bool { return destination == "external" || destination == "personal_email" || strings.HasPrefix(destination, "http://") || strings.HasPrefix(destination, "https://") }
+func maxBody(limit int64) gin.HandlerFunc {
+	return func(c *gin.Context) { c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit); c.Next() }
+}
+func bindJSON(c *gin.Context, target interface{}) bool {
+	if err := c.ShouldBindJSON(target); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request", "detail": err.Error()})
+		return false
+	}
+	return true
+}
+func tenantFromHeader(c *gin.Context) (string, bool) {
+	tenant := strings.TrimSpace(c.GetHeader("X-Tenant-ID"))
+	if tenant == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "X-Tenant-ID header required"})
+		return "", false
+	}
+	return tenant, true
+}
+func tenantMatches(c *gin.Context, tenantID string) bool {
+	tenant, ok := tenantFromHeader(c)
+	if !ok {
+		return false
+	}
+	if tenant != tenantID {
+		c.JSON(http.StatusForbidden, gin.H{"error": "tenant ID does not match request context"})
+		return false
+	}
+	return true
+}
+func actor(c *gin.Context) string {
+	value, _ := c.Get("subject")
+	subject, _ := value.(string)
+	return subject
+}
+func riskLevel(score int) string {
+	if score >= 70 {
+		return "critical"
+	}
+	if score >= 50 {
+		return "high"
+	}
+	if score >= 30 {
+		return "medium"
+	}
+	return "low"
+}
+func accessRisk(event accessEvent, history history) (int, []string) {
+	score := 0
+	flags := []string{}
+	if loadAfterHoursPolicy().isAfterHours(event.Timestamp) {
+		score += 20
+		flags = append(flags, "after_hours_access")
+	}
+	if isPrivileged(event.Resource) {
+		score += 20
+		flags = append(flags, "privileged_resource_access")
+	}
+	if history.total >= 20 {
+		score += 25
+		flags = append(flags, "high_access_velocity")
+	}
+	if history.privileged >= 10 {
+		score += 20
+		flags = append(flags, "repeated_privileged_access")
+	}
+	return min(100, score), flags
+}
+func isPrivileged(resource string) bool {
+	switch resource {
+	case "customer_database", "financial_records", "ledger", "kyc_documents":
+		return true
+	}
+	return false
+}
+func isExternalDestination(destination string) bool {
+	return destination == "external" || destination == "personal_email" || strings.HasPrefix(destination, "http://") || strings.HasPrefix(destination, "https://")
+}
 func unusualAccessThreshold(hours int) int { return max(10, hours*3) }
-func boundedQueryInt(c *gin.Context, key string, fallback, lower, upper int) int { value := c.Query(key); if value == "" { return fallback }; parsed, err := strconv.Atoi(value); if err != nil || parsed < lower || parsed > upper { return fallback }; return parsed }
-func internalError(c *gin.Context, err error) { log.Printf("%s internal error: %v", serviceName, err); c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"}) }
-func requiredEnv(key string) string { value := strings.TrimSpace(os.Getenv(key)); if value == "" { log.Fatalf("%s must be configured", key) }; return value }
-func envOr(key, fallback string) string { if value := strings.TrimSpace(os.Getenv(key)); value != "" { return value }; return fallback }
-func intEnv(key string, fallback int) int { value := strings.TrimSpace(os.Getenv(key)); if value == "" { return fallback }; parsed, err := strconv.Atoi(value); if err != nil || parsed < 1 { log.Fatalf("%s must be a positive integer", key) }; return parsed }
-func min(a, b int) int { if a < b { return a }; return b }
-func max(a, b int) int { if a > b { return a }; return b }
+func boundedQueryInt(c *gin.Context, key string, fallback, lower, upper int) int {
+	value := c.Query(key)
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < lower || parsed > upper {
+		return fallback
+	}
+	return parsed
+}
+func internalError(c *gin.Context, err error) {
+	log.Printf("%s internal error: %v", serviceName, err)
+	c.JSON(http.StatusInternalServerError, gin.H{"error": "internal server error"})
+}
+func requiredEnv(key string) string {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		log.Fatalf("%s must be configured", key)
+	}
+	return value
+}
+func envOr(key, fallback string) string {
+	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
+		return value
+	}
+	return fallback
+}
+func intEnv(key string, fallback int) int {
+	value := strings.TrimSpace(os.Getenv(key))
+	if value == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(value)
+	if err != nil || parsed < 1 {
+		log.Fatalf("%s must be a positive integer", key)
+	}
+	return parsed
+}
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+func max(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

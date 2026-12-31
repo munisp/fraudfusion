@@ -1,0 +1,204 @@
+# FraudFusion declarative gateway configuration (Round 35).
+#
+# Single source of truth for APISIX routes, their security plugins, and API
+# consumers — the GitOps pattern from the Cashfree/API7 migration:
+#   PR pipeline:    gateway-sync -validate-only && gateway-sync -diff
+#   Merge pipeline: gateway-sync (applies this file to the Admin API)
+#
+# Security contract enforced by validation (internal/apisix/config.go):
+# every public route MUST carry an auth plugin AND a rate limit.
+#
+# Plugin intent mapping (from the open-banking integration guide):
+#   key-auth            — TPP/partner credential at the edge (OIDC remains
+#                         in-service via Keycloak for staff traffic)
+#   limit-req           — per-consumer tiered rate limiting
+#   request-validation  — reject malformed financial requests at the edge,
+#                         incl. mandatory Idempotency-Key on money-moving POSTs
+#   ip-restriction      — partner allowlists for sensitive surfaces (payout-
+#                         style endpoints, USSD gateway callback)
+#   prometheus          — gateway-level RED metrics for the compliance SLOs
+
+version: "1"
+
+routes:
+  # ---------------- Partner KYC API (TPP-facing) ----------------
+  - id: kyc-verify
+    uri: /api/v1/kyc/verify/*
+    methods: [POST]
+    upstream_url: http://kyc-api.fraudfusion.svc.cluster.local:8086
+    public: true
+    description: Partner KYC verification — idempotency enforced at the edge
+    plugins:
+      key-auth: {}
+      limit-req:
+        rate: 10
+        burst: 5
+        key: consumer_name
+        rejected_code: 429
+        rejected_msg: "API rate limit exceeded for your tier."
+      request-validation:
+        header_schema:
+          type: object
+          required: [Idempotency-Key]
+          properties:
+            Idempotency-Key:
+              type: string
+              minLength: 8
+              maxLength: 128
+      prometheus:
+        prefer_name: true
+
+  - id: kyc-registry-verify
+    uri: /api/v1/kyc/registry/*
+    methods: [POST]
+    upstream_url: http://kyc-api.fraudfusion.svc.cluster.local:8086
+    public: true
+    description: Live-registry verification (NIBSS BVN / NIMC NIN / CAC)
+    plugins:
+      key-auth: {}
+      limit-req:
+        rate: 5
+        burst: 2
+        key: consumer_name
+        rejected_code: 429
+      prometheus:
+        prefer_name: true
+
+  - id: kyc-links-manage
+    uri: /api/v1/kyc/links*
+    methods: [GET, POST]
+    upstream_url: http://kyc-api.fraudfusion.svc.cluster.local:8086
+    public: true
+    description: No-code KYC link management (scoped API keys)
+    plugins:
+      key-auth: {}
+      limit-req:
+        rate: 5
+        burst: 2
+        key: consumer_name
+        rejected_code: 429
+      prometheus:
+        prefer_name: true
+
+  # Hosted link session endpoints are intentionally NOT routed here — they
+  # are token-gated public flows served directly (the token is the credential).
+
+  # ---------------- USSD gateway callback ----------------
+  - id: ussd-callback
+    uri: /api/v1/ussd/callback
+    methods: [POST]
+    upstream_url: http://kyc-api.fraudfusion.svc.cluster.local:8086
+    public: true
+    description: Africa's Talking USSD callback — allowlist the gateway IPs
+    auth_exemption_reason: >-
+      Aggregator callbacks cannot present consumer credentials. Callers are
+      pinned by the ip-restriction allowlist below (aggregator egress CIDRs,
+      per environment) and by the in-service X-Ussd-Token shared-secret check
+      (kyc-api app/ussd.py, fail-closed when USSD_CALLBACK_TOKEN is set).
+    plugins:
+      limit-req:
+        rate: 50
+        burst: 20
+        key: remote_addr
+        rejected_code: 429
+      # ip-restriction is populated per-environment from the aggregator's
+      # published egress ranges; placeholder allow-all is rejected by policy,
+      # so this route carries an explicit operator-managed list key:
+      ip-restriction:
+        whitelist:
+          - "10.0.0.0/8" # placeholder — replace with Africa's Talking egress CIDRs per env
+      prometheus:
+        prefer_name: true
+
+  # ---------------- AML monitor (institutional) ----------------
+  - id: aml-screen
+    uri: /api/v1/aml/*
+    methods: [POST]
+    upstream_url: http://aml-monitor.fraudfusion.svc.cluster.local:8081
+    public: true
+    description: AML screening / re-screening for partner institutions
+    plugins:
+      key-auth: {}
+      limit-req:
+        rate: 20
+        burst: 10
+        key: consumer_name
+        rejected_code: 429
+      prometheus:
+        prefer_name: true
+
+  # ---------------- Billing / settlements ----------------
+  - id: billing-api
+    uri: /api/v1/billing/*
+    methods: [GET, POST]
+    upstream_url: http://billing-service.fraudfusion.svc.cluster.local:8400
+    public: true
+    description: Billing, usage tiers, settlement reconciliation
+    plugins:
+      key-auth: {}
+      limit-req:
+        rate: 10
+        burst: 5
+        key: consumer_name
+        rejected_code: 429
+      request-validation:
+        header_schema:
+          type: object
+          required: [Idempotency-Key]
+          properties:
+            Idempotency-Key:
+              type: string
+              minLength: 8
+              maxLength: 128
+      prometheus:
+        prefer_name: true
+
+  # ---------------- Land verification (government) ----------------
+  - id: land-title-check
+    uri: /api/v1/land/*
+    methods: [GET, POST]
+    upstream_url: http://land-verification-service.fraudfusion.svc.cluster.local:8002
+    public: true
+    description: Land title checks and field reports (state registries)
+    plugins:
+      key-auth: {}
+      limit-req:
+        rate: 10
+        burst: 5
+        key: consumer_name
+        rejected_code: 429
+      prometheus:
+        prefer_name: true
+
+  # ---------------- Intel service ----------------
+  - id: intel-api
+    uri: /api/v1/intel/*
+    methods: [GET, POST]
+    upstream_url: http://intel-service.fraudfusion.svc.cluster.local:8500
+    public: true
+    description: Intelligence/graph queries for partners
+    plugins:
+      key-auth: {}
+      limit-req:
+        rate: 10
+        burst: 5
+        key: consumer_name
+        rejected_code: 429
+      prometheus:
+        prefer_name: true
+
+# ---------------- Consumers ----------------
+# Managed declaratively only for bootstrap/smoke identities. Production
+# partner consumers are synced from the platform API-key store by the
+# consumer-sync worker (see docs/GATEWAY_OPERATIONS.md — the Cashfree CDC
+# pattern: API-key rows -> event -> APISIX consumer upsert).
+consumers:
+  - username: partner-smoke
+    description: Smoke-test consumer for post-sync verification
+    plugins:
+      key-auth:
+        key: "$secret://vault/apisix/partner-smoke-key"
+      limit-count:
+        count: 1000
+        time_window: 3600
+        rejected_code: 429

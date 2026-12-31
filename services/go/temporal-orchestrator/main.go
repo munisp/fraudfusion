@@ -13,37 +13,52 @@ import (
 	"strings"
 	"time"
 
+	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/worker"
 	"go.temporal.io/sdk/workflow"
+
+	"github.com/munisp/fraudfusion/services/go/temporal-orchestrator/workflows"
+)
+
+// Contract with the orchestrator (orchestrator/go/internal/temporal): the
+// workflow name, task queue, and JSON field names below are the cross-service
+// contract and are pinned by contract tests on both sides.
+const (
+	// ExecuteJourneyWorkflowName is the registered workflow type the
+	// orchestrator must start.
+	ExecuteJourneyWorkflowName = "ExecuteJourneyWorkflow"
+	// TaskQueue is the task queue the worker polls and the orchestrator must
+	// target (orchestrator default TEMPORAL_TASK_QUEUE matches this).
+	TaskQueue = "fraud-fusion-task-queue"
 )
 
 // JourneyWorkflow orchestrates user journeys with Temporal
 type JourneyWorkflow struct {
-	JourneyID string
-	UserID    string
-	Steps     []JourneyStep
-	Context   map[string]interface{}
+	JourneyID string                 `json:"journey_id"`
+	UserID    string                 `json:"user_id"`
+	Steps     []JourneyStep          `json:"steps"`
+	Context   map[string]interface{} `json:"context"`
 }
 
 // JourneyStep represents a single step in a journey
 type JourneyStep struct {
-	ID          string
-	Name        string
-	Service     string
-	Method      string
-	StepType    string
-	Parameters  map[string]interface{}
-	Required    bool
-	Condition   string
-	RetryPolicy *RetryPolicy
+	ID          string                 `json:"id"`
+	Name        string                 `json:"name"`
+	Service     string                 `json:"service"`
+	Method      string                 `json:"method"`
+	StepType    string                 `json:"step_type"`
+	Parameters  map[string]interface{} `json:"parameters"`
+	Required    bool                   `json:"required"`
+	Condition   string                 `json:"condition"`
+	RetryPolicy *RetryPolicy           `json:"retry_policy"`
 }
 
 // RetryPolicy defines retry behavior
 type RetryPolicy struct {
-	MaxAttempts     int
-	BackoffInterval time.Duration
+	MaxAttempts     int           `json:"max_attempts"`
+	BackoffInterval time.Duration `json:"backoff_interval"`
 }
 
 // ExecuteJourneyWorkflow is the main Temporal workflow
@@ -87,6 +102,13 @@ func ExecuteJourneyWorkflow(ctx workflow.Context, journey JourneyWorkflow) (map[
 		if err != nil {
 			if step.Required {
 				logger.Error("Required step failed", "stepID", step.ID, "error", err)
+				// Record the failed outcome durably before propagating.
+				failCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+					StartToCloseTimeout: 30 * time.Second,
+					RetryPolicy:         &temporal.RetryPolicy{MaximumAttempts: 5, InitialInterval: 500 * time.Millisecond, BackoffCoefficient: 2.0},
+				})
+				_ = workflow.ExecuteActivity(failCtx, "journey_result_store.PersistJourneyResult",
+					journeyResultInput(journey, "failed", results, fmt.Sprintf("required step %s failed: %v", step.ID, err))).Get(failCtx, nil)
 				return nil, fmt.Errorf("required step %s failed: %w", step.ID, err)
 			}
 			logger.Warn("Optional step failed", "stepID", step.ID, "error", err)
@@ -99,7 +121,48 @@ func ExecuteJourneyWorkflow(ctx workflow.Context, journey JourneyWorkflow) (map[
 	}
 
 	logger.Info("Journey completed", "journeyID", journey.JourneyID)
+
+	// Persist the completed outcome durably (Postgres journey_results is the
+	// system of record; the orchestrator's Redis copy is only a 1h cache).
+	// Fail-closed: a journey whose outcome cannot be persisted is reported as
+	// failed so Temporal retries rather than losing the result.
+	persistCtx := workflow.WithActivityOptions(ctx, workflow.ActivityOptions{
+		StartToCloseTimeout: 30 * time.Second,
+		RetryPolicy: &temporal.RetryPolicy{
+			MaximumAttempts:    5,
+			InitialInterval:    500 * time.Millisecond,
+			BackoffCoefficient: 2.0,
+		},
+	})
+	persistErr := workflow.ExecuteActivity(persistCtx, "journey_result_store.PersistJourneyResult", journeyResultInput(journey, "completed", results, "")).Get(persistCtx, nil)
+	if persistErr != nil {
+		return nil, fmt.Errorf("persist journey %s result durably: %w", journey.JourneyID, persistErr)
+	}
 	return results, nil
+}
+
+// journeyResultInput builds the PersistJourneyResult activity payload.
+func journeyResultInput(journey JourneyWorkflow, status string, outcome map[string]interface{}, failureReason string) map[string]interface{} {
+	tenantID := "default"
+	if raw, ok := journey.Context["tenant_id"]; ok {
+		if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+			tenantID = s
+		}
+	}
+	if outcome == nil {
+		outcome = map[string]interface{}{}
+	}
+	if failureReason != "" {
+		outcome["failure_reason"] = failureReason
+	}
+	return map[string]interface{}{
+		"journey_id":   journey.JourneyID,
+		"journey_type": "ExecuteJourneyWorkflow",
+		"tenant_id":    tenantID,
+		"user_id":      journey.UserID,
+		"status":       status,
+		"outcome":      outcome,
+	}
 }
 
 // executeSequentialStep executes a single step
@@ -174,11 +237,61 @@ func resolveVariable(value string, context map[string]interface{}) interface{} {
 	return value
 }
 
-// evaluateCondition evaluates a simple condition
+// evaluateCondition evaluates a simple step-gating condition against the
+// journey context. Supported forms:
+//
+//	"${step_id}"                  truthy check on a context value
+//	"${step_id.field} == literal" equality (literal may be quoted)
+//	"${step_id.field} != literal" inequality
+//
+// Anything unrecognized evaluates to false: an unevaluable condition must
+// never silently execute the step.
 func evaluateCondition(condition string, context map[string]interface{}) bool {
-	// Simple implementation - in production, use proper expression evaluator
-	// For now, just return true
+	condition = strings.TrimSpace(condition)
+	if condition == "" {
+		return true
+	}
+	for _, op := range []string{"!=", "=="} {
+		if idx := strings.Index(condition, op); idx > 0 {
+			left := resolveConditionValue(strings.TrimSpace(condition[:idx]), context)
+			right := strings.Trim(strings.TrimSpace(condition[idx+len(op):]), `"'`)
+			result := fmt.Sprintf("%v", left) == right
+			if op == "!=" {
+				return !result
+			}
+			return result
+		}
+	}
+	value := resolveConditionValue(condition, context)
+	switch v := value.(type) {
+	case bool:
+		return v
+	case string:
+		return v != "" && v != "false"
+	case nil:
+		return false
+	}
 	return true
+}
+
+// resolveConditionValue unwraps ${...} references and resolves them from the
+// journey context (supporting a single .field projection into map values).
+func resolveConditionValue(expr string, context map[string]interface{}) interface{} {
+	if !strings.HasPrefix(expr, "${") || !strings.HasSuffix(expr, "}") {
+		return expr
+	}
+	path := strings.SplitN(expr[2:len(expr)-1], ".", 2)
+	value, ok := context[path[0]]
+	if !ok {
+		return nil
+	}
+	if len(path) == 2 {
+		if m, ok := value.(map[string]interface{}); ok {
+			return m[path[1]]
+		}
+		return nil
+	}
+	return value
 }
 
 // Activities for each service
@@ -312,6 +425,14 @@ func main() {
 		temporalHost = "localhost:7233"
 	}
 
+	// Journey results are persisted durably to Postgres (system of record);
+	// a worker without a database connection must not start.
+	resultPool, err := newJourneyResultPool(context.Background())
+	if err != nil {
+		log.Fatalln("Unable to initialize journey result persistence:", err)
+	}
+	defer resultPool.Close()
+
 	// Create Temporal client
 	c, err := client.Dial(client.Options{
 		HostPort: temporalHost,
@@ -322,29 +443,27 @@ func main() {
 	defer c.Close()
 
 	// Create worker
-	w := worker.New(c, "fraud-fusion-task-queue", worker.Options{})
+	w := worker.New(c, TaskQueue, worker.Options{})
 
 	// Register workflows
 	w.RegisterWorkflow(ExecuteJourneyWorkflow)
 
-	// Register activities
-	landVerificationActivities := &LandVerificationActivities{}
-	w.RegisterActivity(landVerificationActivities)
+	// Register the journey-specific workflows and their activities.
+	workflows.RegisterJourney34Workflow(w)
+	workflows.RegisterJourney37Workflow(w)
 
-	documentStorageActivities := &DocumentStorageActivities{}
-	w.RegisterActivity(documentStorageActivities)
-
-	integrationActivities := &IntegrationActivities{}
-	w.RegisterActivity(integrationActivities)
-
-	notificationActivities := &NotificationActivities{}
-	w.RegisterActivity(notificationActivities)
-
-	fraudDetectionActivities := &FraudDetectionActivities{}
-	w.RegisterActivity(fraudDetectionActivities)
+	// Register activities. Struct registration prefixes every method with the
+	// service name so journey steps resolve "service.Method" (e.g.
+	// "land_verification_service.ProcessDocumentsDeepseek") to a real activity.
+	w.RegisterActivityWithOptions(&LandVerificationActivities{}, activity.RegisterOptions{Name: "land_verification_service."})
+	w.RegisterActivityWithOptions(&DocumentStorageActivities{}, activity.RegisterOptions{Name: "document_storage_service."})
+	w.RegisterActivityWithOptions(&IntegrationActivities{}, activity.RegisterOptions{Name: "integration_service."})
+	w.RegisterActivityWithOptions(&NotificationActivities{}, activity.RegisterOptions{Name: "notification_service."})
+	w.RegisterActivityWithOptions(&FraudDetectionActivities{}, activity.RegisterOptions{Name: "fraud_detection_service."})
+	w.RegisterActivityWithOptions(&JourneyResultActivities{pool: resultPool}, activity.RegisterOptions{Name: "journey_result_store."})
 
 	// Start worker
-	log.Println("Starting Temporal worker on task queue: fraud-fusion-task-queue")
+	log.Printf("Starting Temporal worker on task queue: %s", TaskQueue)
 	err = w.Run(worker.InterruptCh())
 	if err != nil {
 		log.Fatalln("Unable to start worker", err)

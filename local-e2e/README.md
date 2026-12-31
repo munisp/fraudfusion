@@ -1,6 +1,28 @@
 # Local Mobile-to-Go Contract Environment
 
-This directory provides a **local contract-test simulator**, not a production stack. It runs PostgreSQL and a small Go HTTP service that implements the subset of mobile endpoints used by the screen-level tests.
+This directory provides a **local contract-test simulator**, not a production stack.
+
+## Services
+
+| Service | Port(s) | Purpose |
+| --- | --- | --- |
+| postgres | 54329 | Contract-test database |
+| go-mobile-mock | 8088 | Go mock of the mobile/KYC API under contract test |
+| redis | 6380 | Cache/queue seam used by services |
+| keycloak | 8180 | OIDC issuer (start-dev); imports `deploy/keycloak/fraudfusion-realm.json` at startup (volume mounted in `docker-compose.yml`) |
+| permify | 3476/3478 | Authorization service (in-memory schema) |
+| mlflow (+ mlflow-db) | 5000 | Model registry, mirrors `mlops/mlflow/docker-compose.yml` |
+| aml-ml-service | 8100 | AML scorer from `mlops/serving`; starts in documented rule-fallback mode without the ONNX artifact |
+| model-router | 8200 | A/B champion/challenger router (`mlops/serving/Dockerfile.model-router`); both arms point at the local aml-ml-service |
+| land-verification-service | 8002 | Landlord/property verification (Keycloak bearer auth; SQLite persistence in local e2e) |
+| onboarding-service | 8085 | Tenant onboarding backend (`/api/v1/onboarding/*`) for ml-onboarding-portal, incl. staff dual-control approvals |
+| temporal | 7233 | Dev Temporal server (`temporalio/auto-setup`, embedded SQLite — not for prod) |
+| temporal-orchestrator | — | Temporal worker executing journey workflows (no HTTP port; process-liveness healthcheck) |
+
+All services carry healthchecks except `go-mobile-mock` (distroless image with no
+shell or curl); the contract script polls its `/healthz` with retries instead.
+Permify's image is distroless too, so its healthcheck is process-level
+(`permify version`).
 
 ## Start
 
