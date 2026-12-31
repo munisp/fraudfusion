@@ -253,6 +253,54 @@ routes:
       prometheus:
         prefer_name: true
 
+
+  - id: docs-verify
+    uri: /api/v1/docs/*
+    methods: [POST]
+    upstream_url: http://doc-verification.fraudfusion-services.svc.cluster.local:8092
+    public: true
+    description: Document intelligence — OCR/VLM/docling/deepfake/liveness
+    plugins:
+      key-auth: {}
+      limit-req:
+        rate: 10
+        burst: 5
+        key: consumer_name
+        rejected_code: 429
+      prometheus:
+        prefer_name: true
+
+  - id: onboarding-api
+    uri: /api/v1/onboarding/*
+    methods: [GET, POST]
+    upstream_url: http://onboarding-service.fraudfusion-services.svc.cluster.local:8085
+    public: true
+    description: Customer onboarding flows
+    plugins:
+      key-auth: {}
+      limit-req:
+        rate: 20
+        burst: 10
+        key: consumer_name
+        rejected_code: 429
+      prometheus:
+        prefer_name: true
+
+  - id: backoffice-api
+    uri: /api/v1/backoffice/*
+    methods: [GET, POST]
+    upstream_url: http://backoffice-api.fraudfusion-services.svc.cluster.local:8087
+    public: false
+    description: Staff backoffice — internal only, OIDC in-service
+    plugins:
+      limit-req:
+        rate: 30
+        burst: 15
+        key: remote_addr
+        rejected_code: 429
+      prometheus:
+        prefer_name: true
+
 # ---------------- Consumers ----------------
 # Managed declaratively only for bootstrap/smoke identities. Production
 # partner consumers are synced from the platform API-key store by the

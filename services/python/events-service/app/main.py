@@ -54,6 +54,7 @@ from . import behavioral as behavioral_mod
 from . import triage as triage_mod
 from . import rings as rings_mod
 from . import forecast as forecast_mod
+from . import innovations as innov_mod
 from . import tickets as tickets_mod
 from . import transfers as transfers_mod
 from . import vendors as vendors_mod
@@ -1712,5 +1713,35 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=503, detail=str(exc))
         return triage_mod.triage_tip(db, tenant_id=tenant_id,
                                      tip_id=tip_id, llm=llm)
+
+    # -- Round 56: next-wave detection innovations ----------------------------
+
+    @app.post("/v1/tips:dedup-scan", dependencies=deps)
+    def tips_dedup(tenant_id: str = Depends(_tenant),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return innov_mod.find_duplicate_tips(db, tenant_id=tenant_id)
+
+    @app.get("/v1/analytics/refund-abuse", dependencies=deps)
+    def refund_abuse(tenant_id: str = Depends(_tenant),
+                     db: Database = Depends(get_db)) -> dict[str, Any]:
+        return innov_mod.refund_abuse_scores(db, tenant_id=tenant_id)
+
+    @app.get("/v1/analytics/markets/{market_id}/seasonal", dependencies=deps)
+    def levy_seasonal(market_id: str, tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return innov_mod.levy_seasonal_anomaly(db, tenant_id=tenant_id,
+                                               market_id=market_id)
+
+    @app.get("/v1/analytics/gates/{event_id}/impossible-travel",
+             dependencies=deps)
+    def gate_travel(event_id: str, tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return innov_mod.impossible_travel(db, tenant_id=tenant_id,
+                                           event_id=event_id)
+
+    @app.get("/v1/analytics/transit/leakage", dependencies=deps)
+    def transit_leakage(tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return innov_mod.transit_leakage(db, tenant_id=tenant_id)
 
     return app

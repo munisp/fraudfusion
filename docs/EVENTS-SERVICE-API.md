@@ -199,3 +199,23 @@ AI/ML/CV/LLM surface:
 | `POST /v1/analytics/rings:detect` | Collusion rings: one account claimed across payroll + aid + vendor payables, components of 3+ identities emitted as network.ring_detected |
 | `GET /v1/schemes/{id}/collapse-risk` | Holt trend + payout-coverage collapse probability (honestly labelled heuristic v1 until labeled collapses exist) |
 | `POST /v1/tips/{id}:triage` | LLM extraction (Ollama, EN/Pidgin/Yoruba/Hausa/Igbo) — names/orgs hashed before storage; 503 fail-closed with no model |
+
+## Next-wave detection innovations (Round 56)
+
+| Route | Innovation |
+|---|---|
+| `POST /v1/tips:dedup-scan` | Simhash near-duplicate tip clustering — coordinated astroturf and double-reporting |
+| `GET /v1/analytics/refund-abuse` | Per-buyer refund-share scoring (>=50% refunded, 2+ refunds) |
+| `GET /v1/analytics/markets/{id}/seasonal` | Day-of-week baseline collections; shortfall judged against its weekday's history (median/MAD) |
+| `GET /v1/analytics/gates/{id}/impossible-travel` | Same staff scanning at points >120 km/h apart — shared credentials or spoofed scanner |
+| `GET /v1/analytics/transit/leakage` | Routes boarding passengers with zero collected fares |
+
+## Middleware consistency (Round 55)
+
+Gateway coverage is now complete for every public-facing service: events-service,
+kyc-api, billing-service, aml-monitor, land-verification, intel-service,
+doc-verification, onboarding-service, backoffice-api (staff-only). doc-verification
+(PaddleOCR + VLM + docling + deepfake + liveness, fail-closed adapters) is now
+deployable: Dockerfile + deploy/kubernetes/doc-verification.yaml + /api/v1/docs/*
+route. Mojaloop and OpenAppSec are NOT part of this platform (no references in the
+codebase) — payment switching stays with the core-banking lane.

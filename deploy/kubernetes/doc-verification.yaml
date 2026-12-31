@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: doc-verification
+  namespace: fraudfusion-services
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: doc-verification
+  template:
+    metadata:
+      labels:
+        app: doc-verification
+    spec:
+      containers:
+        - name: doc-verification
+          image: ghcr.io/munisp/fraudfusion/doc-verification:latest
+          ports:
+            - containerPort: 8092
+          env:
+            - name: DOC_INTEL_API_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: doc-verification
+                  key: token
+            - name: OLLAMA_URL
+              value: "http://ollama.fraudfusion-services.svc.cluster.local:11434"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8092
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: doc-verification
+  namespace: fraudfusion-services
+spec:
+  selector:
+    app: doc-verification
+  ports:
+    - port: 8092
+      targetPort: 8092
