@@ -41,3 +41,6 @@ export {
 export type { VerifyOptions } from "./webhook.js";
 
 export * from "./types.js";
+
+export { verifySignedCode, manifestVerdict } from "./codes.js";
+export type { VerificationKey, CodePayload, Verdict } from "./codes.js";
