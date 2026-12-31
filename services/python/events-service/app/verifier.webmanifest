@@ -1,0 +1,18 @@
+{
+  "name": "FraudFusion Verifier",
+  "short_name": "FF Verify",
+  "description": "Offline-capable ticket, product and payment code verifier — verdicts computed on-device from public verification keys.",
+  "start_url": "/verifier",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b3d2e",
+  "theme_color": "#0b3d2e",
+  "icons": [
+    {
+      "src": "/verifier-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

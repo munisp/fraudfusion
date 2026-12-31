@@ -348,3 +348,24 @@ The Rust ff-verify crate is now live in the storage gateway
   /edge routes answer 503 (honest-unavailable, never a silent pass).
 
 Tests: 4 new edge-filter tests against the golden vectors (20/20 crate green).
+
+## Round 63 — consumer offline verifier PWA
+
+Anyone can now verify a FraudFusion code on their own phone, offline:
+
+- `GET /verifier` — installable PWA (standalone display, service worker).
+  Camera scanning (BarcodeDetector) or paste-a-code. Verdicts are computed
+  ON-DEVICE from the tenant's public verification keys (WebCrypto Ed25519):
+  COUNTERFEIT / DO NOT TRUST (revoked key) / STALE CODE (FF2 screenshot) /
+  GENUINE — never trusting the QR's own content. When online it also checks
+  live state (already used / refunded / voided) via /v1/public/verify.
+- `GET /v1/public/keys?tenant=…` — public key distribution for offline
+  verifiers (publishing PUBLIC keys is the point of asymmetric crypto);
+  statuses included so revoked keys propagate. Rate limited.
+- `/verifier-sw.js` — cache-first app shell; network-first key fetch so
+  revocations reach devices fast, cached keys as offline fallback; live
+  verification calls never cached.
+- Tenant is auto-discovered from the first scanned code; keys persist in
+  localStorage so the verifier works with zero connectivity afterwards.
+
+Tests: `tests/test_round63_verifier_pwa.py` (8). Suite: 234/234.

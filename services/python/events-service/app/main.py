@@ -1959,4 +1959,49 @@ def create_app() -> FastAPI:
             db, tenant_id=tenant_id, device_id=device_id,
             status=str(body.get("status", "")))
 
+    # -- Round 63: consumer offline verifier PWA ------------------------------
+
+    @app.get("/v1/public/keys")
+    def public_verification_keys(tenant: str, request: Request,
+                                 db: Database = Depends(get_db)
+                                 ) -> dict[str, Any]:
+        """Public verification keys for offline verifiers. These are PUBLIC
+        keys — publishing them is the point of asymmetric crypto; statuses
+        (active/retired/revoked) let offline devices reject revoked-key
+        codes. Rate limited like the other public oracles."""
+        ratelimit_mod.check(request, "verify")
+        t = (tenant or "").strip()
+        if not t:
+            raise HTTPException(status_code=400, detail="tenant required")
+        return codes_mod.public_keys(db, tenant_id=t)
+
+    @app.get("/verifier", include_in_schema=False)
+    def verifier_pwa(request: Request) -> Any:
+        ratelimit_mod.check(request, "verify")
+        from pathlib import Path
+        from fastapi.responses import HTMLResponse
+        html = (Path(__file__).parent / "verifier_pwa.html").read_text()
+        return HTMLResponse(html)
+
+    @app.get("/verifier-sw.js", include_in_schema=False)
+    def verifier_sw() -> Any:
+        from pathlib import Path
+        from fastapi.responses import Response
+        js = (Path(__file__).parent / "verifier_sw.js").read_text()
+        return Response(js, media_type="application/javascript")
+
+    @app.get("/verifier.webmanifest", include_in_schema=False)
+    def verifier_manifest() -> Any:
+        from pathlib import Path
+        from fastapi.responses import Response
+        m = (Path(__file__).parent / "verifier.webmanifest").read_text()
+        return Response(m, media_type="application/manifest+json")
+
+    @app.get("/verifier-icon.svg", include_in_schema=False)
+    def verifier_icon() -> Any:
+        from pathlib import Path
+        from fastapi.responses import Response
+        svg = (Path(__file__).parent / "verifier_icon.svg").read_text()
+        return Response(svg, media_type="image/svg+xml")
+
     return app

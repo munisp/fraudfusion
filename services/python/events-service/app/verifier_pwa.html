@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0b3d2e">
+<title>FraudFusion Verifier — check any ticket, anywhere</title>
+<link rel="manifest" href="/verifier.webmanifest">
+<style>
+  :root { color-scheme: light dark; }
+  body { font-family: system-ui, sans-serif; margin: 0; padding: 1rem;
+         max-width: 34rem; margin-inline: auto; }
+  h1 { font-size: 1.25rem; }
+  #cam { width: 100%; border-radius: 12px; background: #000; aspect-ratio: 4/3; }
+  #verdict { margin-top: 1rem; padding: 1.25rem; border-radius: 12px;
+             font-size: 1.4rem; font-weight: 700; text-align: center;
+             display: none; }
+  .ok   { background: #0b3d2e; color: #7ff0c1; }
+  .bad  { background: #4a1010; color: #ff9b9b; }
+  .warn { background: #4a3a10; color: #ffd97f; }
+  textarea { width: 100%; min-height: 4rem; border-radius: 8px; }
+  button { padding: .6rem 1rem; border-radius: 8px; border: 0;
+           font-size: 1rem; margin-top: .5rem; }
+  #net { font-size: .85rem; opacity: .75; margin-top: 1rem; }
+  small { display: block; margin-top: 1rem; opacity: .7; }
+</style>
+</head>
+<body>
+<h1>FraudFusion Verifier</h1>
+<p>Scan a ticket, product or payment QR. Works <b>offline</b> once opened.</p>
+
+<video id="cam" playsinline muted></video>
+<textarea id="manual" placeholder="…or paste the code here (FF1.…)"></textarea>
+<button id="go">Verify pasted code</button>
+
+<div id="verdict"></div>
+<p id="net"></p>
+<small>The verdict is computed on YOUR device from the tenant's public
+verification keys — the QR sticker itself is never trusted. When online,
+live state (already used / refunded / voided) is checked too.</small>
+
+<script>
+const $ = id => document.getElementById(id);
+const b64url = t => Uint8Array.from(atob(t.replace(/-/g,"+").replace(/_/g,"/") +
+  "=".repeat((4 - t.length % 4) % 4)), c => c.charCodeAt(0));
+
+let keys = JSON.parse(localStorage.getItem("ff_verifier_keys") || "[]");
+let tenant = localStorage.getItem("ff_verifier_tenant") || "";
+
+async function refreshKeys() {
+  // Tenant is auto-discovered from the first scanned code; keys are public
+  // verification keys (publishing them is the point of asymmetric crypto).
+  try {
+    if (!tenant) return;
+    const r = await fetch("/v1/public/keys?tenant=" + encodeURIComponent(tenant));
+    const d = await r.json();
+    if (d.keys && d.keys.length) {
+      keys = d.keys;
+      localStorage.setItem("ff_verifier_keys", JSON.stringify(keys));
+      localStorage.setItem("ff_verifier_tenant", tenant);
+    }
+  } catch (e) { /* offline — cached keys still verify */ }
+}
+
+const keyCache = {};
+async function pubKey(kid) {
+  if (keyCache[kid]) return keyCache[kid];
+  const k = keys.find(x => x.key_id === kid);
+  if (!k) return null;
+  if (k.status === "revoked") return "revoked";
+  const key = await crypto.subtle.importKey("raw", b64url(k.public_key),
+    { name: "Ed25519" }, false, ["verify"]);
+  keyCache[kid] = key; return key;
+}
+
+function show(cls, title, detail) {
+  const v = $("verdict");
+  v.className = cls; v.style.display = "block";
+  v.innerHTML = title + "<div style='font-size:.9rem;font-weight:400;margin-top:.4rem'>"
+    + detail + "</div>";
+}
+
+async function verify(raw) {
+  const parts = raw.trim().split(".");
+  if (parts.length !== 3 || !["FF1","FF2"].includes(parts[0]))
+    return show("bad", "NOT A FRAUDFUSION CODE", "This QR was not issued by this platform.");
+  let payload;
+  try { payload = JSON.parse(new TextDecoder().decode(b64url(parts[1]))); }
+  catch { return show("bad", "MALFORMED CODE", "The payload does not decode."); }
+
+  if (tenant && payload.tn !== tenant)
+    return show("bad", "WRONG ISSUER", "Signed by a different tenant than expected.");
+  if (!tenant) { tenant = payload.tn; refreshKeys(); }
+
+  const key = await pubKey(payload.k);
+  if (key === null)  return show("warn", "UNKNOWN KEY — go online once",
+    "This code's signing key isn't cached on this device yet.");
+  if (key === "revoked")
+    return show("bad", "DO NOT TRUST", "The signing key was revoked — treat this code as suspect.");
+
+  const ok = await crypto.subtle.verify({ name: "Ed25519" }, key,
+    b64url(parts[2]), new TextEncoder().encode(parts[1]));
+  if (!ok) return show("bad", "COUNTERFEIT", "Signature invalid — forged or tampered.");
+
+  if (parts[0] === "FF2") {
+    const w = Math.floor(Date.now() / 1000 / 120);
+    if (typeof payload.w !== "number" || Math.abs(w - payload.w) > 1)
+      return show("bad", "STALE CODE", "Looks like a screenshot — live codes rotate every 2 minutes.");
+  }
+
+  // Online: also check live state (already used / refunded / voided).
+  try {
+    const r = await fetch("/v1/public/verify?code=" + encodeURIComponent(raw.trim()));
+    const live = await r.json();
+    if (live.verdict && live.verdict !== "admit" && live.verdict !== "genuine"
+        && live.verdict !== "payee_ok")
+      return show("warn", live.verdict.replace(/_/g," ").toUpperCase(),
+        live.detail || "The code is genuine but its live state needs attention.");
+  } catch (e) { /* offline verdict stands on the signature alone */ }
+
+  const label = { ticket: "GENUINE TICKET", unit: "GENUINE PRODUCT",
+                  payee: "VERIFIED PAYEE", delegate: "GENUINE DELEGATE PASS",
+                  receipt: "GENUINE RECEIPT" }[payload.t] || "GENUINE";
+  show("ok", label, "Signature verified on-device" +
+       (navigator.onLine ? " + live state checked." : " (offline — live state not checked)."));
+}
+
+// camera scanning
+async function startCam() {
+  if (!("BarcodeDetector" in window)) { $("net").textContent =
+    "Camera scanning needs Chrome/Edge — paste the code manually meanwhile."; return; }
+  try {
+    const det = new BarcodeDetector({ formats: ["qr_code"] });
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+    $("cam").srcObject = stream; await $("cam").play();
+    setInterval(async () => {
+      try {
+        const codes = await det.detect($("cam"));
+        if (codes.length) verify(codes[0].rawValue);
+      } catch (e) {}
+    }, 700);
+  } catch (e) { $("net").textContent = "Camera unavailable: " + e.message; }
+}
+
+$("go").onclick = () => verify($("manual").value);
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/verifier-sw.js");
+refreshKeys(); startCam();
+</script>
+</body>
+</html>
