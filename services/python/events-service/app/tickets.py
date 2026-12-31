@@ -26,6 +26,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from .db import Database
+from . import fortify as _fortify
 
 
 def _utcnow() -> str:
@@ -89,7 +90,11 @@ def mint_tickets(db: Database, *, tenant_id: str, event_id: str,
          {"t": tenant_id, "k": idempotency_key, "e": event_id,
           "ids": json.dumps(ids)}))
     db.transact(statements)
-    return {"minted": len(ids), "replayed": False, "ticket_ids": ids}
+    root = _fortify.seal_mint_batch(db, tenant_id=tenant_id,
+                                    batch_key=idempotency_key,
+                                    ticket_ids=ids)
+    return {"minted": len(ids), "replayed": False, "ticket_ids": ids,
+            "merkle_root": root}
 
 
 def _get_ticket(db: Database, tenant_id: str, ticket_id: str) -> dict:
@@ -118,6 +123,9 @@ def sell_ticket(db: Database, *, tenant_id: str, ticket_id: str,
     if ticket["state"] != "issued":
         raise HTTPException(status_code=409,
                             detail=f"ticket is {ticket['state']}, not issuable")
+    _fortify.check_purchase_limit(db, tenant_id=tenant_id,
+                                  event_id=ticket["event_id"],
+                                  owner_kyc_id=owner_kyc_id)
     now = _utcnow()
     db.execute(
         "UPDATE ev_ticket_assets SET state='sold', owner_kyc_id=:o,"

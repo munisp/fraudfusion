@@ -27,6 +27,7 @@ from . import aid as aid_mod
 from . import codes as codes_mod
 from . import credentials as cred_mod
 from . import escrow as escrow_mod
+from . import fortify as fortify_mod
 from . import gate as gate_mod
 from . import hospitality as hosp_mod
 from . import importers as importers_mod
@@ -291,6 +292,15 @@ class CodeVerify(BaseModel):
 class CsvImport(BaseModel):
     csv: str = Field(min_length=1)
     idempotency_key: str = Field(min_length=1, max_length=128)
+
+
+class LiveCodeVerify(BaseModel):
+    code: str = Field(min_length=8)
+
+
+class EventControls(BaseModel):
+    transfer_lock_hours: int | None = Field(default=None, ge=0, le=720)
+    per_buyer_limit: int | None = Field(default=None, ge=0, le=1000)
 
 class PersonRegister(BaseModel):
     person_ref: str = Field(min_length=1)
@@ -1166,5 +1176,41 @@ def create_app() -> FastAPI:
         from fastapi.responses import HTMLResponse
         html = (Path(__file__).parent / "admin_console.html").read_text()
         return HTMLResponse(html)
+
+
+    # -- Round 48: ticket fortification ---------------------------------------
+
+    @app.post("/v1/tickets/{ticket_id}:live-code", dependencies=deps)
+    def live_code(ticket_id: str, tenant_id: str = Depends(_tenant),
+                  db: Database = Depends(get_db)) -> dict[str, Any]:
+        return fortify_mod.live_code(db, tenant_id=tenant_id,
+                                     ticket_id=ticket_id)
+
+    @app.post("/v1/codes:verify-live", dependencies=deps)
+    def verify_live(body: LiveCodeVerify, tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return fortify_mod.verify_live_code(db, tenant_id=tenant_id,
+                                            code=body.code)
+
+    @app.get("/v1/events/{event_id}/manifest", dependencies=deps)
+    def gate_manifest(event_id: str, tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return fortify_mod.gate_manifest(db, tenant_id=tenant_id,
+                                         event_id=event_id)
+
+    @app.post("/v1/events/{event_id}:controls", dependencies=deps)
+    def event_controls(event_id: str, body: EventControls,
+                       tenant_id: str = Depends(_tenant),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return fortify_mod.set_event_controls(
+            db, tenant_id=tenant_id, event_id=event_id,
+            transfer_lock_hours=body.transfer_lock_hours,
+            per_buyer_limit=body.per_buyer_limit)
+
+    @app.get("/v1/batches/{batch_key}/provenance", dependencies=deps)
+    def batch_provenance(batch_key: str, tenant_id: str = Depends(_tenant),
+                         db: Database = Depends(get_db)) -> dict[str, Any]:
+        return fortify_mod.batch_provenance(db, tenant_id=tenant_id,
+                                            batch_key=batch_key)
 
     return app

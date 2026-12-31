@@ -99,3 +99,13 @@ and state binding.
 - Compose: `docker compose -f deploy/docker-compose.platform.yml up events-service` (port 8950)
 - Kubernetes: `deploy/kubernetes/events-service.yaml` (namespace `fraudfusion-services`; set the two secret values first)
 - Tests: `pytest services/python/events-service/tests` (102 tests, embedded PostgreSQL)
+
+## Ticket fortification (Round 48)
+
+| Route | Purpose |
+|---|---|
+| `POST /v1/tickets/{id}:live-code` | Rolling 2-minute signed presentation token (screenshot-proof) |
+| `POST /v1/codes:verify-live` | Verify FF2 code: signature + freshness window + state |
+| `GET /v1/events/{id}/manifest` | Signed valid/blocked roster — full offline gate authority |
+| `POST /v1/events/{id}:controls` | Set transfer_lock_hours (0–720) and per_buyer_limit |
+| `GET /v1/batches/{key}/provenance` | Merkle-rooted print-run provenance per mint batch |

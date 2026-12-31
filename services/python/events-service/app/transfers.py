@@ -46,6 +46,8 @@ def transfer_ticket(db: Database, *, tenant_id: str, ticket_id: str,
             status_code=409,
             detail=f"only a sold, unadmitted ticket can transfer; "
                    f"this ticket is {ticket['state']}")
+    from . import fortify as _fortify
+    _fortify.check_transfer_lock(db, tenant_id=tenant_id, ticket_id=ticket_id)
 
     new_id = f"tkt_{secrets.token_hex(12)}"
     new_serial = secrets.token_urlsafe(16)
