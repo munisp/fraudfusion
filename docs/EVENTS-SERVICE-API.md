@@ -332,3 +332,19 @@ languages, all validated against one golden vector set
 All three enforce: unknown key id → reject, revoked key → reject,
 signature mismatch → reject, FF2 outside its 120s window → reject,
 manifest roster admits/blocks exactly as the online service does.
+
+## Round 62 — verify-before-proxy edge filter (rust-gateway)
+
+The Rust ff-verify crate is now live in the storage gateway
+(`implementations/storage/rust-gateway/src/edge_verify.rs`):
+
+- `POST /edge/v1/verify` {code} — standalone FF1/FF2/FFM verification at the
+  edge; revoked-key codes answer 410 Gone, forgeries 403.
+- `GET /edge/v1/keys` — which signing keys this edge currently trusts.
+- `GET /edge/v1/gated/*key?code=FF1.…` — verify-before-proxy: the object is
+  served only when the signed code verifies; manifest codes gate by roster
+  membership. Forged/expired codes never reach the storage backend.
+- Keys load from `FF_VERIFY_KEYS_JSON` or `FF_VERIFY_KEYS_FILE`; no keys →
+  /edge routes answer 503 (honest-unavailable, never a silent pass).
+
+Tests: 4 new edge-filter tests against the golden vectors (20/20 crate green).

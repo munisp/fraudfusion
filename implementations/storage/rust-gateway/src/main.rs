@@ -14,6 +14,7 @@
 mod auth;
 mod config;
 mod deletion;
+mod edge_verify;
 mod error;
 mod handlers;
 mod models;
@@ -43,6 +44,7 @@ pub struct AppState {
     pub storage: StorageClient,
     pub config: AppConfig,
     pub auth: KeycloakClient,
+    pub edge_verifier: Option<edge_verify::EdgeVerifier>,
 }
 
 #[tokio::main]
@@ -68,7 +70,13 @@ async fn main() -> anyhow::Result<()> {
     worm::enforce_on_boot(&storage, &config).await?;
 
     let auth = KeycloakClient::from_config(&config)?;
-    let state = Arc::new(AppState { storage, config: config.clone(), auth });
+    let edge_verifier = edge_verify::EdgeVerifier::from_env();
+    if edge_verifier.is_some() {
+        tracing::info!("Edge verification filter active (FF1/FF2/FFM verify-before-proxy)");
+    } else {
+        tracing::warn!("Edge verifier has no keys — /edge routes will answer 503");
+    }
+    let state = Arc::new(AppState { storage, config: config.clone(), auth, edge_verifier });
     let allowed_origins = config
         .cors_allowed_origins
         .iter()
@@ -86,11 +94,17 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/v1/upload", post(handlers::upload_multipart))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require_auth));
 
+    let edge_routes = Router::new()
+        .route("/edge/v1/verify", post(edge_verify::edge_verify_code))
+        .route("/edge/v1/keys", get(edge_verify::edge_keys))
+        .route("/edge/v1/gated/*key", get(edge_verify::gated_object));
+
     let app = Router::new()
         .route("/health", get(handlers::health_check))
         .route("/ready", get(handlers::readiness_check))
         .route("/metrics", get(handlers::metrics))
         .merge(protected_routes)
+        .merge(edge_routes)
         .with_state(state)
         .layer(TraceLayer::new_for_http())
         .layer(CompressionLayer::new())
