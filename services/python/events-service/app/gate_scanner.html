@@ -67,6 +67,9 @@
   <label>Tenant ID</label><input id="cfgTenant">
   <label>Gate ID</label><input id="cfgGate" value="gate-1">
   <label>Staff ID</label><input id="cfgStaff" value="staff-1">
+  <label>Staff full name</label><input id="cfgName" placeholder="Adaeze Okafor">
+  <label>Staff phone</label><input id="cfgPhone" type="tel" placeholder="+234…">
+  <label>Location</label><input id="cfgGeo" readonly value="waiting for GPS…">
   <label>Event</label><select id="cfgEvent"></select>
   <button id="btnSave">Save &amp; close</button>
 </div>
@@ -81,9 +84,21 @@ let offlinePack = JSON.parse(localStorage.getItem("ff_gate_pack") || "null");
 let counts = { admit: 0, deny: 0 };
 let detector = null, scanning = false, lastCode = "", lastAt = 0;
 
-["cfgBase","cfgToken","cfgTenant","cfgGate","cfgStaff"].forEach(k => {
+["cfgBase","cfgToken","cfgTenant","cfgGate","cfgStaff","cfgName","cfgPhone"].forEach(k => {
   if (cfg[k]) $(k).value = cfg[k];
 });
+
+// GPS: watch position; every scan carries the freshest fix + accuracy
+let geoFix = null;
+if (navigator.geolocation) {
+  navigator.geolocation.watchPosition(pos => {
+    geoFix = { latitude: pos.coords.latitude, longitude: pos.coords.longitude,
+               accuracy_m: pos.coords.accuracy };
+    $("cfgGeo").value = `${pos.coords.latitude.toFixed(5)}, ` +
+      `${pos.coords.longitude.toFixed(5)} (±${Math.round(pos.coords.accuracy)}m)`;
+  }, () => { $("cfgGeo").value = "GPS denied — scans will lack location"; },
+  { enableHighAccuracy: true, maximumAge: 5000 });
+}
 if (!cfg.base) $("cfgBase").value = location.origin;
 
 function headers() {
@@ -205,7 +220,8 @@ async function recordScan(parsed) {
   const item = { serial: parsed.payload.id,
                  client_scan_id: crypto.randomUUID(),
                  scanned_at: new Date().toISOString(),
-                 scan_type: "admission", lane: $("lane").value };
+                 scan_type: "admission", lane: $("lane").value,
+                 ...(geoFix || {}) };
   queue.push(item); persist(); updateQueue();
   syncQueue();
 }
@@ -218,7 +234,9 @@ async function syncQueue() {
   try {
     const r = await fetch(base() + `/v1/events/${cfg.event}/gate:scan`, {
       method: "POST", headers: headers(),
-      body: JSON.stringify({ gate_id: cfg.gate || "gate-1", scans: batch }) });
+      body: JSON.stringify({ gate_id: cfg.gate || "gate-1", scans: batch,
+                             staff_name: cfg.name || null,
+                             staff_phone: cfg.phone || null }) });
     if (!r.ok) throw new Error("server " + r.status);
   } catch (e) { queue.unshift(...batch); }
   persist(); updateQueue();
@@ -287,7 +305,9 @@ $("btnSetup").onclick = async () => {
 $("btnSave").onclick = () => {
   cfg.base = $("cfgBase").value; cfg.token = $("cfgToken").value;
   cfg.tenant = $("cfgTenant").value; cfg.gate = $("cfgGate").value;
-  cfg.staff = $("cfgStaff").value; cfg.event = $("cfgEvent").value || cfg.event;
+  cfg.staff = $("cfgStaff").value; cfg.name = $("cfgName").value;
+  cfg.phone = $("cfgPhone").value;
+  cfg.event = $("cfgEvent").value || cfg.event;
   persist(); $("setup").style.display = "none"; setNet();
 };
 $("btnPack").onclick = async () => {

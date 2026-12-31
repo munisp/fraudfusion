@@ -143,3 +143,19 @@ phone browser, add to home screen).
 - `gate:scan` now accepts internal serial, human serial (FF-…), or ticket id
 - `GET /v1/events` lists tenant events for scanner event selection
 - Big ADMIT / DENY / warning screen with sound + haptics; general/VIP lane selector
+
+## Adjacent verticals + scanner geolocation (Round 51)
+
+Gate scans now carry device GPS (latitude/longitude/accuracy_m) and operator metadata
+(staff_name, staff_phone). Events may set venue_lat/venue_lng/geofence_m — a scan
+outside the fence still records but raises an `outside_geofence` anomaly (distance in
+detail). The /gate scanner captures GPS continuously and attaches the freshest fix.
+
+| Vertical | Routes | Core invariants |
+|---|---|---|
+| Voting / AGM | `POST /v1/elections`, `…/delegates`, `…/ballots`, `:revoke`, `…/tally` | One vote per credential (unique election+delegate), revoked credentials 403, hash-only ballots + hash-only PII |
+| Transport | `POST /v1/routes`, `/v1/trips`, `…/tickets`, `:board`, `…/manifest` | Capacity hard stop, signed FF1 fare tickets with check-digit serials, board-once |
+| Pharma / FMCG | `POST /v1/products`, `:recall`, `GET /v1/products:lookup` | Regulator-number registry, recall isolates matching lots, clone-pattern via unit verify counts |
+| Exams | `POST /v1/exams`, `…/candidates`, `:admit`, `…/scripts:seal` | Hall admission once, capacity, merkle-sealed script batches (roster change on same key = 409 tamper evidence) |
+| Market levy | `POST /v1/markets`, `…/collectors`, `…/receipts`, `…/collections` | Signed FF1 receipts, deactivated collectors cannot issue, inspector offline verify |
+| Warehouse | `POST /v1/warehouses`, `…/intakes`, `…/withdrawals`, `…:decide`, `…/stock` | Merkle bag rosters, dual-control withdrawals (requester ≠ approver), no negative stock |

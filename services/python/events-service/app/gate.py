@@ -17,22 +17,41 @@ from fastapi import HTTPException
 from .db import Database
 
 
+def _haversine_m(lat1: float, lng1: float, lat2: float,
+                 lng2: float) -> float:
+    """Great-circle distance in metres (WGS84 spherical approximation)."""
+    import math
+    r = 6_371_000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) \
+        * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
 def _utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
 def record_scans(db: Database, *, tenant_id: str, event_id: str,
                  gate_id: str, staff_id: str,
-                 scans: list[dict[str, Any]]) -> dict[str, Any]:
+                 scans: list[dict[str, Any]],
+                 staff_name: str | None = None,
+                 staff_phone: str | None = None) -> dict[str, Any]:
     """Record a batch of gate scans. Idempotent on client_scan_id (offline
     retries are safe). A scan on a SOLD ticket admits it (state -> scanned);
     scans on unknown/unsold/voided/refunded tickets are recorded and
     immediately raised as anomalies."""
     event = db.query_one(
-        "SELECT id, status FROM ev_events WHERE id = :id AND tenant_id = :t",
+        "SELECT id, status, venue_lat, venue_lng, geofence_m FROM ev_events"
+        " WHERE id = :id AND tenant_id = :t",
         {"id": event_id, "t": tenant_id})
     if not event:
         raise HTTPException(status_code=404, detail="event not found")
+    geofenced = (event.get("geofence_m") or 0) > 0 \
+        and event.get("venue_lat") is not None \
+        and event.get("venue_lng") is not None
 
     admitted, duplicates, anomalies = 0, 0, []
     for s in scans:
@@ -61,15 +80,34 @@ def record_scans(db: Database, *, tenant_id: str, event_id: str,
             " AND (serial = :s OR serial_human = :s OR id = :s)",
             {"t": tenant_id, "s": serial})
 
+        lat = s.get("latitude")
+        lng = s.get("longitude")
+        acc = s.get("accuracy_m")
+        lat = float(lat) if lat is not None else None
+        lng = float(lng) if lng is not None else None
+        acc = float(acc) if acc is not None else None
         scan_id = f"scn_{secrets.token_hex(12)}"
         db.execute(
             "INSERT INTO ev_gate_scans (id, tenant_id, event_id, ticket_id,"
-            " gate_id, staff_id, scanned_at, client_scan_id, scan_type, lane)"
-            " VALUES (:id, :t, :e, :tk, :g, :st, :sa, :c, :k, :l)",
+            " gate_id, staff_id, scanned_at, client_scan_id, scan_type, lane,"
+            " latitude, longitude, accuracy_m, staff_name, staff_phone)"
+            " VALUES (:id, :t, :e, :tk, :g, :st, :sa, :c, :k, :l,"
+            " :lat, :lng, :acc, :sn, :sp)",
             {"id": scan_id, "t": tenant_id, "e": event_id,
              "tk": ticket["id"] if ticket else None, "g": gate_id,
              "st": staff_id, "sa": scanned_at, "c": client_id,
-             "k": scan_type, "l": lane})
+             "k": scan_type, "l": lane, "lat": lat, "lng": lng, "acc": acc,
+             "sn": staff_name, "sp": staff_phone})
+
+        if geofenced and lat is not None and lng is not None:
+            dist = _haversine_m(event["venue_lat"], event["venue_lng"],
+                                lat, lng)
+            if dist > event["geofence_m"]:
+                anomalies.append(_raise(
+                    db, tenant_id, event_id, "outside_geofence",
+                    ticket["id"] if ticket else None, gate_id, staff_id,
+                    f"scan {int(dist)}m from venue"
+                    f" (fence {event['geofence_m']}m)"))
 
         if ticket is None:
             anomalies.append(_raise(db, tenant_id, event_id,

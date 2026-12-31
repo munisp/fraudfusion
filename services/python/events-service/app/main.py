@@ -39,6 +39,12 @@ from . import registry as registry_mod
 from . import schemes as schemes_mod
 from . import studio as studio_mod
 from . import currency as currency_mod
+from . import voting as voting_mod
+from . import transit as transit_mod
+from . import pharma as pharma_mod
+from . import exams as exams_mod
+from . import markets as markets_mod
+from . import warehouse as warehouse_mod
 from . import tickets as tickets_mod
 from . import transfers as transfers_mod
 from . import vendors as vendors_mod
@@ -81,6 +87,9 @@ class EventCreate(BaseModel):
     venue: str | None = None
     starts_at: str | None = None
     capacity: int = Field(gt=0, le=5_000_000)
+    venue_lat: float | None = Field(default=None, ge=-90, le=90)
+    venue_lng: float | None = Field(default=None, ge=-180, le=180)
+    geofence_m: int = Field(default=0, ge=0, le=100_000)
 
 
 class MintRequest(BaseModel):
@@ -112,11 +121,16 @@ class ScanItem(BaseModel):
     scanned_at: str | None = None
     scan_type: str = Field(default="admission")   # admission | reentry
     lane: str = Field(default="general")          # general | vip
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, ge=0, le=100_000)
 
 
 class ScanBatch(BaseModel):
     gate_id: str = Field(min_length=1)
     scans: list[ScanItem] = Field(min_length=1, max_length=10_000)
+    staff_name: str | None = Field(default=None, max_length=160)
+    staff_phone: str | None = Field(default=None, max_length=40)
 
 
 class PayableSubmit(BaseModel):
@@ -305,6 +319,105 @@ class EventControls(BaseModel):
     per_buyer_limit: int | None = Field(default=None, ge=0, le=1000)
 
 
+class ElectionCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=300)
+    starts_at: str | None = None
+
+
+class DelegateAccredit(BaseModel):
+    delegate_ref: str = Field(min_length=1)
+    full_name: str = Field(min_length=1)
+    phone: str = Field(min_length=4, max_length=40)
+
+
+class BallotCast(BaseModel):
+    credential_code: str = Field(min_length=8)
+    choice: str = Field(min_length=1)
+
+
+class RouteCreate(BaseModel):
+    name: str = Field(min_length=1)
+    origin: str = Field(min_length=1)
+    destination: str = Field(min_length=1)
+    fare_kobo: int = Field(ge=0)
+
+
+class TripCreate(BaseModel):
+    route_id: str = Field(min_length=1)
+    vehicle_plate: str = Field(min_length=1)
+    departs_at: str = Field(min_length=1)
+    capacity: int = Field(gt=0, le=100_000)
+
+
+class TripTicketSell(BaseModel):
+    idempotency_key: str = Field(min_length=1)
+
+
+class BoardRequest(BaseModel):
+    serial_human: str = Field(min_length=1)
+
+
+class ProductRegister(BaseModel):
+    name: str = Field(min_length=1)
+    regulator_no: str = Field(min_length=1)
+    manufacturer: str = Field(min_length=1)
+
+
+class ExamCreate(BaseModel):
+    name: str = Field(min_length=1)
+    starts_at: str = Field(min_length=1)
+    capacity: int = Field(gt=0, le=5_000_000)
+
+
+class CandidateRegister(BaseModel):
+    candidate_no: str = Field(min_length=1)
+    full_name: str = Field(min_length=1)
+    phone: str | None = Field(default=None, max_length=40)
+
+
+class ScriptSeal(BaseModel):
+    batch_key: str = Field(min_length=1)
+    script_ids: list[str] = Field(min_length=1, max_length=100_000)
+
+
+class MarketCreate(BaseModel):
+    name: str = Field(min_length=1)
+    lga: str = Field(min_length=1)
+
+
+class CollectorAdd(BaseModel):
+    full_name: str = Field(min_length=1)
+    phone: str = Field(min_length=4, max_length=40)
+
+
+class ReceiptIssue(BaseModel):
+    collector_id: str = Field(min_length=1)
+    payer_ref: str = Field(min_length=1)
+    amount_kobo: int = Field(gt=0)
+
+
+class WarehouseCreate(BaseModel):
+    name: str = Field(min_length=1)
+    location: str = Field(min_length=1)
+    capacity_bags: int = Field(gt=0)
+
+
+class IntakeRequest(BaseModel):
+    batch_key: str = Field(min_length=1)
+    commodity: str = Field(min_length=1)
+    grade: str | None = None
+    bag_ids: list[str] = Field(min_length=1, max_length=1_000_000)
+
+
+class WithdrawalRequest(BaseModel):
+    bags: int = Field(gt=0)
+    reason: str = Field(min_length=1)
+
+
+class WithdrawalDecision(BaseModel):
+    approve: bool
+
+
 class TemplateCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     design: dict = Field(default_factory=dict)
@@ -463,9 +576,12 @@ def create_app() -> FastAPI:
         eid = f"evt_{secrets.token_hex(12)}"
         db.execute(
             "INSERT INTO ev_events (id, tenant_id, name, venue, starts_at,"
-            " capacity) VALUES (:id, :t, :n, :v, :sa, :c)",
+            " capacity, venue_lat, venue_lng, geofence_m)"
+            " VALUES (:id, :t, :n, :v, :sa, :c, :vlat, :vlng, :gf)",
             {"id": eid, "t": tenant_id, "n": body.name, "v": body.venue,
-             "sa": body.starts_at, "c": body.capacity})
+             "sa": body.starts_at, "c": body.capacity,
+             "vlat": body.venue_lat, "vlng": body.venue_lng,
+             "gf": body.geofence_m})
         return {"event_id": eid, "status": "open"}
 
     @app.get("/v1/events", dependencies=deps)
@@ -533,7 +649,8 @@ def create_app() -> FastAPI:
         return gate_mod.record_scans(
             db, tenant_id=tenant_id, event_id=event_id, gate_id=body.gate_id,
             staff_id=staff_id,
-            scans=[s.model_dump() for s in body.scans])
+            scans=[s.model_dump() for s in body.scans],
+            staff_name=body.staff_name, staff_phone=body.staff_phone)
 
     @app.get("/v1/events/{event_id}/reconciliation", dependencies=deps)
     def reconcile(event_id: str, tenant_id: str = Depends(_tenant),
@@ -1292,5 +1409,205 @@ def create_app() -> FastAPI:
                      db: Database = Depends(get_db)) -> dict[str, Any]:
         return currency_mod.serial_continuity_audit(
             db, tenant_id=tenant_id, batch_key=batch_key)
+
+
+    # -- Round 51: adjacent verticals ----------------------------------------
+
+    @app.post("/v1/elections", dependencies=deps)
+    def election_create(body: ElectionCreate,
+                        tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return voting_mod.create_election(db, tenant_id=tenant_id,
+                                          name=body.name,
+                                          starts_at=body.starts_at)
+
+    @app.post("/v1/elections/{election_id}/delegates", dependencies=deps)
+    def delegate_accredit(election_id: str, body: DelegateAccredit,
+                          tenant_id: str = Depends(_tenant),
+                          db: Database = Depends(get_db)) -> dict[str, Any]:
+        return voting_mod.accredit_delegate(
+            db, tenant_id=tenant_id, election_id=election_id,
+            delegate_ref=body.delegate_ref, full_name=body.full_name,
+            phone=body.phone)
+
+    @app.post("/v1/delegates/{delegate_id}:revoke", dependencies=deps)
+    def delegate_revoke(delegate_id: str, tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return voting_mod.revoke_delegate(db, tenant_id=tenant_id,
+                                          delegate_id=delegate_id)
+
+    @app.post("/v1/elections/{election_id}/ballots", dependencies=deps)
+    def ballot_cast(election_id: str, body: BallotCast,
+                    tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return voting_mod.cast_ballot(db, tenant_id=tenant_id,
+                                      election_id=election_id,
+                                      credential_code=body.credential_code,
+                                      choice=body.choice)
+
+    @app.get("/v1/elections/{election_id}/tally", dependencies=deps)
+    def election_tally(election_id: str, tenant_id: str = Depends(_tenant),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return voting_mod.tally(db, tenant_id=tenant_id,
+                                election_id=election_id)
+
+    @app.post("/v1/routes", dependencies=deps)
+    def route_create(body: RouteCreate, tenant_id: str = Depends(_tenant),
+                     db: Database = Depends(get_db)) -> dict[str, Any]:
+        return transit_mod.create_route(
+            db, tenant_id=tenant_id, name=body.name, origin=body.origin,
+            destination=body.destination, fare_kobo=body.fare_kobo)
+
+    @app.post("/v1/trips", dependencies=deps)
+    def trip_create(body: TripCreate, tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return transit_mod.create_trip(
+            db, tenant_id=tenant_id, route_id=body.route_id,
+            vehicle_plate=body.vehicle_plate, departs_at=body.departs_at,
+            capacity=body.capacity)
+
+    @app.post("/v1/trips/{trip_id}/tickets", dependencies=deps)
+    def trip_ticket_sell(trip_id: str, body: TripTicketSell,
+                         tenant_id: str = Depends(_tenant),
+                         db: Database = Depends(get_db)) -> dict[str, Any]:
+        return transit_mod.sell_trip_ticket(
+            db, tenant_id=tenant_id, trip_id=trip_id,
+            idempotency_key=body.idempotency_key)
+
+    @app.post("/v1/trips/{trip_id}:board", dependencies=deps)
+    def trip_board(trip_id: str, body: BoardRequest,
+                   tenant_id: str = Depends(_tenant),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return transit_mod.board(db, tenant_id=tenant_id, trip_id=trip_id,
+                                 serial_human=body.serial_human)
+
+    @app.get("/v1/trips/{trip_id}/manifest", dependencies=deps)
+    def trip_manifest(trip_id: str, tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return transit_mod.manifest(db, tenant_id=tenant_id, trip_id=trip_id)
+
+    @app.post("/v1/products", dependencies=deps)
+    def product_register(body: ProductRegister,
+                         tenant_id: str = Depends(_tenant),
+                         db: Database = Depends(get_db)) -> dict[str, Any]:
+        return pharma_mod.register_product(
+            db, tenant_id=tenant_id, name=body.name,
+            regulator_no=body.regulator_no, manufacturer=body.manufacturer)
+
+    @app.post("/v1/products/{product_id}:recall", dependencies=deps)
+    def product_recall(product_id: str, tenant_id: str = Depends(_tenant),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return pharma_mod.recall_product(db, tenant_id=tenant_id,
+                                         product_id=product_id)
+
+    @app.get("/v1/products:lookup", dependencies=deps)
+    def product_lookup(regulator_no: str, tenant_id: str = Depends(_tenant),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return pharma_mod.product_status(db, tenant_id=tenant_id,
+                                         regulator_no=regulator_no)
+
+    @app.post("/v1/exams", dependencies=deps)
+    def exam_create(body: ExamCreate, tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return exams_mod.create_exam(db, tenant_id=tenant_id, name=body.name,
+                                     starts_at=body.starts_at,
+                                     capacity=body.capacity)
+
+    @app.post("/v1/exams/{exam_id}/candidates", dependencies=deps)
+    def candidate_register(exam_id: str, body: CandidateRegister,
+                           tenant_id: str = Depends(_tenant),
+                           db: Database = Depends(get_db)) -> dict[str, Any]:
+        return exams_mod.register_candidate(
+            db, tenant_id=tenant_id, exam_id=exam_id,
+            candidate_no=body.candidate_no, full_name=body.full_name,
+            phone=body.phone)
+
+    @app.post("/v1/exams/{exam_id}:admit", dependencies=deps)
+    def candidate_admit(exam_id: str, body: dict,
+                        tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return exams_mod.admit_candidate(
+            db, tenant_id=tenant_id, exam_id=exam_id,
+            candidate_no=str(body.get("candidate_no", "")))
+
+    @app.post("/v1/exams/{exam_id}/scripts:seal", dependencies=deps)
+    def scripts_seal(exam_id: str, body: ScriptSeal,
+                     tenant_id: str = Depends(_tenant),
+                     db: Database = Depends(get_db)) -> dict[str, Any]:
+        return exams_mod.seal_script_batch(
+            db, tenant_id=tenant_id, exam_id=exam_id,
+            batch_key=body.batch_key, script_ids=body.script_ids)
+
+    @app.post("/v1/markets", dependencies=deps)
+    def market_create(body: MarketCreate, tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return markets_mod.create_market(db, tenant_id=tenant_id,
+                                         name=body.name, lga=body.lga)
+
+    @app.post("/v1/markets/{market_id}/collectors", dependencies=deps)
+    def collector_add(market_id: str, body: CollectorAdd,
+                      tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return markets_mod.add_collector(db, tenant_id=tenant_id,
+                                         market_id=market_id,
+                                         full_name=body.full_name,
+                                         phone=body.phone)
+
+    @app.post("/v1/markets/{market_id}/receipts", dependencies=deps)
+    def receipt_issue(market_id: str, body: ReceiptIssue,
+                      tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return markets_mod.issue_receipt(
+            db, tenant_id=tenant_id, market_id=market_id,
+            collector_id=body.collector_id, payer_ref=body.payer_ref,
+            amount_kobo=body.amount_kobo)
+
+    @app.get("/v1/markets/{market_id}/collections", dependencies=deps)
+    def market_collections(market_id: str, tenant_id: str = Depends(_tenant),
+                           db: Database = Depends(get_db)) -> dict[str, Any]:
+        return markets_mod.collections(db, tenant_id=tenant_id,
+                                       market_id=market_id)
+
+    @app.post("/v1/warehouses", dependencies=deps)
+    def warehouse_create(body: WarehouseCreate,
+                         tenant_id: str = Depends(_tenant),
+                         db: Database = Depends(get_db)) -> dict[str, Any]:
+        return warehouse_mod.create_warehouse(
+            db, tenant_id=tenant_id, name=body.name, location=body.location,
+            capacity_bags=body.capacity_bags)
+
+    @app.post("/v1/warehouses/{warehouse_id}/intakes", dependencies=deps)
+    def warehouse_intake(warehouse_id: str, body: IntakeRequest,
+                         tenant_id: str = Depends(_tenant),
+                         db: Database = Depends(get_db)) -> dict[str, Any]:
+        return warehouse_mod.intake(
+            db, tenant_id=tenant_id, warehouse_id=warehouse_id,
+            batch_key=body.batch_key, commodity=body.commodity,
+            grade=body.grade, bag_ids=body.bag_ids)
+
+    @app.get("/v1/warehouses/{warehouse_id}/stock", dependencies=deps)
+    def warehouse_stock(warehouse_id: str, tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return {"warehouse_id": warehouse_id,
+                "bags_in_stock": warehouse_mod.stock(db, tenant_id,
+                                                     warehouse_id)}
+
+    @app.post("/v1/warehouses/{warehouse_id}/withdrawals", dependencies=deps)
+    def withdrawal_request(warehouse_id: str, body: WithdrawalRequest,
+                           tenant_id: str = Depends(_tenant),
+                           staff_id: str = Depends(_staff),
+                           db: Database = Depends(get_db)) -> dict[str, Any]:
+        return warehouse_mod.request_withdrawal(
+            db, tenant_id=tenant_id, warehouse_id=warehouse_id,
+            bags=body.bags, reason=body.reason, requested_by=staff_id)
+
+    @app.post("/v1/withdrawals/{withdrawal_id}:decide", dependencies=deps)
+    def withdrawal_decide(withdrawal_id: str, body: WithdrawalDecision,
+                          tenant_id: str = Depends(_tenant),
+                          staff_id: str = Depends(_staff),
+                          db: Database = Depends(get_db)) -> dict[str, Any]:
+        return warehouse_mod.decide_withdrawal(
+            db, tenant_id=tenant_id, withdrawal_id=withdrawal_id,
+            approve=body.approve, decided_by=staff_id)
 
     return app
