@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FraudFusion — Ticket Verification</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { font-family: system-ui, sans-serif; background: #101418; color: #eee;
+         min-height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 14px; background: #1a2129; font-size: 14px; }
+  #card { flex: 1; display: flex; flex-direction: column; align-items: center;
+          justify-content: center; text-align: center; padding: 24px; gap: 10px; }
+  .big { font-size: clamp(36px, 10vw, 72px); font-weight: 800; letter-spacing: 1px; }
+  .sub { font-size: 16px; opacity: .9; max-width: 520px; line-height: 1.5; }
+  .ok { color: #35d07f; } .bad { color: #ff6b5e; } .warn { color: #ffcf5c; }
+  #box { width: 100%; max-width: 560px; padding: 16px; }
+  #box input { width: 100%; padding: 12px; font-size: 14px; border-radius: 8px;
+    border: 1px solid #333; background: #242c36; color: #eee; }
+  #box button { margin-top: 10px; width: 100%; padding: 12px; font-size: 16px;
+    border: 0; border-radius: 8px; background: #0e7a3d; color: #fff; }
+  footer { padding: 12px; font-size: 12px; color: #7c8a99; text-align: center; }
+</style>
+</head>
+<body>
+<header><strong>FraudFusion Verify</strong> — official ticket check</header>
+<div id="card">
+  <div class="big" id="verdict">…</div>
+  <div class="sub" id="detail"></div>
+</div>
+<div id="box">
+  <input id="code" placeholder="Paste the FF1.… code from the ticket">
+  <button onclick="check()">Verify ticket</button>
+</div>
+<footer>The verdict comes from the FraudFusion server — never from the QR
+code itself. A genuine ticket shows GENUINE with its live state.</footer>
+<script>
+const $ = id => document.getElementById(id);
+const VERDICTS = {
+  admit: ["GENUINE", "ok", "Valid ticket — currently sold and not yet used."],
+  not_sold_yet: ["NOT YET SOLD", "warn", "Real ticket, but it has not been sold. Do not accept it."],
+  already_scanned: ["ALREADY USED", "bad", "This ticket was already admitted. A second copy is circulating."],
+  refund_held: ["REFUND PENDING", "warn", "This ticket is under a refund hold."],
+  reject_refunded: ["REFUNDED", "bad", "This ticket was refunded. Do not accept it."],
+  reject_voided: ["VOID", "bad", "This ticket was voided by the organizer."],
+  reject: ["COUNTERFEIT", "bad", "Signature or record check failed — this is not a genuine ticket."],
+  genuine: ["GENUINE", "ok", "Authentic product unit."],
+  stop_sale: ["RECALLED", "bad", "This product lot has been recalled or isolated."],
+  suspicious_clone_pattern: ["SUSPECT", "warn", "This code has been scanned suspiciously many times."]
+};
+async function run(code) {
+  $("verdict").textContent = "…"; $("verdict").className = "big";
+  $("detail").textContent = "";
+  try {
+    const r = await fetch("/v1/public/verify?code=" + encodeURIComponent(code));
+    const d = await r.json();
+    const v = VERDICTS[d.verdict] || VERDICTS.reject;
+    $("verdict").textContent = v[0]; $("verdict").className = "big " + v[1];
+    $("detail").textContent = d.detail || v[2];
+  } catch (e) {
+    $("verdict").textContent = "UNVERIFIED"; $("verdict").className = "big warn";
+    $("detail").textContent = "Verification service unreachable — try again.";
+  }
+}
+function check() { const c = $("code").value.trim(); if (c) run(c); }
+const q = new URLSearchParams(location.search).get("code");
+if (q) { $("code").value = q; run(q); } else { $("verdict").textContent = "READY"; }
+</script>
+</body>
+</html>

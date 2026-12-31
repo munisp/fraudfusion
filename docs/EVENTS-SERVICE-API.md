@@ -235,3 +235,11 @@ decisions, withdrawal decisions, workflow runs, analytics publish/export now req
 X-Staff-Role: manager|admin (403 otherwise) as the pre-Permify enforcement layer;
 scripts/run_workflows.py executes temporal-workflows.yaml via POST /v1/workflows:run
 as the honest bridge until the Temporal worker binds the activities.
+
+## Public verdict page (Round 58)
+
+`GET /verify?code=FF1.…` — public, token-free page that renders the SERVER's verdict
+(GENUINE / ALREADY USED / REFUNDED / VOID / COUNTERFEIT), never the QR's own content —
+closing the "fake poster QR" phishing pattern. Backed by `GET /v1/public/verify`,
+which reads the tenant from the signed payload (attacker input can't steer the lookup:
+a forged payload fails signature verification anyway). Rate limiting is the edge's job.

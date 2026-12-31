@@ -15,6 +15,7 @@ X-Staff-Id header populated by the authenticated gateway.
 
 from __future__ import annotations
 
+import json
 import os
 import secrets
 from typing import Any, Optional
@@ -1763,5 +1764,30 @@ def create_app() -> FastAPI:
     def transit_leakage(tenant_id: str = Depends(_tenant),
                         db: Database = Depends(get_db)) -> dict[str, Any]:
         return innov_mod.transit_leakage(db, tenant_id=tenant_id)
+
+    # -- Round 58: public verdict page ----------------------------------------
+
+    @app.get("/v1/public/verify")
+    def public_verify(code: str,
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        """Public, read-only verdict oracle for anyone who scans a ticket
+        QR with a generic browser. The tenant is taken from the signed
+        payload itself; a forged payload fails signature verification, so
+        the lookup can never be steered by attacker input. Rate limiting is
+        the edge/gateway's job; the page at /verify renders the verdict."""
+        try:
+            _, body, _ = code.split(".")
+            payload = json.loads(codes_mod._b64d(body))
+            tenant = payload["tn"]
+        except Exception:
+            raise HTTPException(status_code=422, detail="malformed code")
+        return codes_mod.verify_code(db, tenant_id=tenant, code=code)
+
+    @app.get("/verify", include_in_schema=False)
+    def verify_page() -> Any:
+        from pathlib import Path
+        from fastapi.responses import HTMLResponse
+        html = (Path(__file__).parent / "verify_page.html").read_text()
+        return HTMLResponse(html)
 
     return app
