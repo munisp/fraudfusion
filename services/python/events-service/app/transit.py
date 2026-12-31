@@ -15,6 +15,7 @@ from fastapi import HTTPException
 
 from .db import Database
 from . import currency as currency_mod
+from . import outbox
 
 
 def create_route(db: Database, *, tenant_id: str, name: str, origin: str,
@@ -87,6 +88,9 @@ def sell_trip_ticket(db: Database, *, tenant_id: str, trip_id: str,
     db.execute(
         "UPDATE tr_trip_tickets SET signed_code = :c WHERE id = :id",
         {"c": code, "id": kid})
+    outbox.emit(db, tenant_id=tenant_id, event_type="transit.ticket_sold",
+                entity_id=kid, payload={"trip_id": trip_id,
+                                        "fare_kobo": int(trip["fare_kobo"])})
     return {"trip_ticket_id": kid, "serial_human": serial,
             "signed_code": code, "fare_kobo": trip["fare_kobo"],
             "replayed": False}
@@ -110,6 +114,8 @@ def board(db: Database, *, tenant_id: str, trip_id: str,
     db.execute(
         "UPDATE tr_trip_tickets SET state = 'boarded'"
         " WHERE id = :id AND state = 'sold'", {"id": t["id"]})
+    outbox.emit(db, tenant_id=tenant_id, event_type="transit.boarded",
+                entity_id=t["id"], payload={"trip_id": trip_id})
     return {"trip_ticket_id": t["id"], "state": "boarded"}
 
 

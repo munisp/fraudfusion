@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from .db import Database
+from . import outbox
 
 
 def _h(text: str) -> str:
@@ -80,6 +81,9 @@ def admit_candidate(db: Database, *, tenant_id: str, exam_id: str,
         {"ts": now, "id": c["id"]})
     if not n:
         raise HTTPException(status_code=409, detail="already admitted")
+    outbox.emit(db, tenant_id=tenant_id,
+                event_type="exams.candidate_admitted", entity_id=c["id"],
+                payload={"exam_id": exam_id})
     return {"candidate_id": c["id"], "admitted_at": now}
 
 
@@ -116,5 +120,10 @@ def seal_script_batch(db: Database, *, tenant_id: str, exam_id: str,
         {"id": f"exb_{secrets.token_hex(10)}", "t": tenant_id, "e": exam_id,
          "k": batch_key, "ids": json.dumps(sorted(script_ids)),
          "n": len(script_ids), "r": root})
+    outbox.emit(db, tenant_id=tenant_id, event_type="exams.scripts_sealed",
+                entity_id=exam_id,
+                payload={"batch_key": batch_key,
+                         "script_count": len(script_ids),
+                         "merkle_root": root})
     return {"batch_key": batch_key, "merkle_root": root,
             "script_count": len(script_ids), "replayed": False}

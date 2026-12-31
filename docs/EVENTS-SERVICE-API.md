@@ -159,3 +159,21 @@ detail). The /gate scanner captures GPS continuously and attaches the freshest f
 | Exams | `POST /v1/exams`, `…/candidates`, `:admit`, `…/scripts:seal` | Hall admission once, capacity, merkle-sealed script batches (roster change on same key = 409 tamper evidence) |
 | Market levy | `POST /v1/markets`, `…/collectors`, `…/receipts`, `…/collections` | Signed FF1 receipts, deactivated collectors cannot issue, inspector offline verify |
 | Warehouse | `POST /v1/warehouses`, `…/intakes`, `…/withdrawals`, `…:decide`, `…/stock` | Merkle bag rosters, dual-control withdrawals (requester ≠ approver), no negative stock |
+
+## Analytics pipeline: outbox -> stream -> lakehouse (Round 52)
+
+Every state change that matters downstream writes to `ff_outbox` in the same unit of
+work as the state change itself — the analytics stream can never disagree with the
+operational record. Emitting today: tickets.minted, gate.scan.admitted (with GPS),
+gate.anomaly.*, voting.ballot_cast, transit.ticket_sold/boarded,
+markets.receipt_issued, warehouse.intake/withdrawal_*, exams.candidate_admitted/
+scripts_sealed.
+
+| Route | Purpose |
+|---|---|
+| `GET /v1/analytics/outbox` | Pending/total event counts |
+| `POST /v1/analytics:publish` | Publish pending rows to Redpanda (`fraudfusion-events`); 503 honestly when no broker is configured — rows stay unpublished and retry next pass |
+| `POST /v1/analytics:export` | Incremental jsonl export (`{out_dir}`), partitioned `<event_type>/<date>.jsonl` — the MinIO landing-zone layout the events-consumer FileTailSource and DuckDB/Spark reads expect |
+
+Downstream: Redpanda topic -> events-consumer -> `events_archive` + weekly aggregates
+(intel service); jsonl export -> MinIO lakehouse bucket for ad-hoc analytics.

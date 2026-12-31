@@ -45,6 +45,9 @@ from . import pharma as pharma_mod
 from . import exams as exams_mod
 from . import markets as markets_mod
 from . import warehouse as warehouse_mod
+from . import outbox as outbox_mod
+from . import publisher as publisher_mod
+from . import lakehouse as lakehouse_mod
 from . import tickets as tickets_mod
 from . import transfers as transfers_mod
 from . import vendors as vendors_mod
@@ -1609,5 +1612,34 @@ def create_app() -> FastAPI:
         return warehouse_mod.decide_withdrawal(
             db, tenant_id=tenant_id, withdrawal_id=withdrawal_id,
             approve=body.approve, decided_by=staff_id)
+
+    # -- Round 52: outbox -> stream -> lakehouse ------------------------------
+
+    @app.get("/v1/analytics/outbox", dependencies=deps)
+    def outbox_status(tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        row = db.query_one(
+            "SELECT count(*) FILTER (WHERE published_at IS NULL) AS pending,"
+            " count(*) AS total FROM ff_outbox WHERE tenant_id = :t",
+            {"t": tenant_id})
+        return {"pending": row["pending"], "total": row["total"]}
+
+    @app.post("/v1/analytics:publish", dependencies=deps)
+    def outbox_publish(tenant_id: str = Depends(_tenant),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        try:
+            sender = publisher_mod.KafkaSender()
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc))
+        return publisher_mod.publish_pending(db, sender=sender)
+
+    @app.post("/v1/analytics:export", dependencies=deps)
+    def lakehouse_export(body: dict, tenant_id: str = Depends(_tenant),
+                         db: Database = Depends(get_db)) -> dict[str, Any]:
+        out_dir = str(body.get("out_dir") or "")
+        if not out_dir:
+            raise HTTPException(status_code=422, detail="out_dir required")
+        return lakehouse_mod.export_jsonl(db, tenant_id=tenant_id,
+                                          out_dir=out_dir)
 
     return app

@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from .db import Database
+from . import outbox
 
 
 def _haversine_m(lat1: float, lng1: float, lat2: float,
@@ -139,6 +140,12 @@ def record_scans(db: Database, *, tenant_id: str, event_id: str,
                 " updated_at=:ts WHERE id=:id AND state='sold'",
                 {"ts": scanned_at, "id": ticket["id"]})
             admitted += 1
+            outbox.emit(db, tenant_id=tenant_id,
+                        event_type="gate.scan.admitted", entity_id=ticket["id"],
+                        payload={"event_id": event_id, "gate_id": gate_id,
+                                 "staff_id": staff_id, "lane": lane,
+                                 "latitude": lat, "longitude": lng,
+                                 "accuracy_m": acc})
             continue
         if ticket["state"] == "scanned":
             anomalies.append(_raise(db, tenant_id, event_id, "double_scan",
@@ -150,6 +157,12 @@ def record_scans(db: Database, *, tenant_id: str, event_id: str,
                                 gate_id, staff_id,
                                 f"ticket state is {ticket['state']}"))
 
+    for a in anomalies:
+        outbox.emit(db, tenant_id=tenant_id,
+                    event_type=f"gate.anomaly.{a['type']}",
+                    entity_id=a.get("ticket_id"),
+                    payload={"event_id": event_id, "gate_id": gate_id,
+                             "staff_id": staff_id})
     return {"recorded": len(scans) - duplicates, "duplicates": duplicates,
             "admitted": admitted, "anomalies": anomalies,
             "anomaly_count": len(anomalies)}

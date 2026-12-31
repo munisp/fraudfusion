@@ -16,6 +16,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from .db import Database
+from . import outbox
 
 
 def create_warehouse(db: Database, *, tenant_id: str, name: str,
@@ -85,6 +86,10 @@ def intake(db: Database, *, tenant_id: str, warehouse_id: str,
         {"id": f"int_{secrets.token_hex(10)}", "t": tenant_id,
          "w": warehouse_id, "k": batch_key, "c": commodity, "g": grade,
          "b": len(bag_ids), "ids": json.dumps(sorted(bag_ids)), "r": root})
+    outbox.emit(db, tenant_id=tenant_id, event_type="warehouse.intake",
+                entity_id=warehouse_id,
+                payload={"batch_key": batch_key, "bags": len(bag_ids),
+                         "commodity": commodity, "merkle_root": root})
     return {"batch_key": batch_key, "bags": len(bag_ids),
             "merkle_root": root, "replayed": False}
 
@@ -126,4 +131,9 @@ def decide_withdrawal(db: Database, *, tenant_id: str, withdrawal_id: str,
         " decided_at = :ts WHERE id = :id",
         {"s": status, "by": decided_by, "id": withdrawal_id,
          "ts": datetime.now(timezone.utc).isoformat()})
+    outbox.emit(db, tenant_id=tenant_id,
+                event_type=f"warehouse.withdrawal_{status}",
+                entity_id=withdrawal_id,
+                payload={"warehouse_id": w["warehouse_id"], "bags": w["bags"],
+                         "decided_by": decided_by})
     return {"withdrawal_id": withdrawal_id, "status": status}

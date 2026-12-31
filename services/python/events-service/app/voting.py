@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from .db import Database
+from . import outbox
 
 
 def _h(text: str) -> str:
@@ -106,6 +107,8 @@ def cast_ballot(db: Database, *, tenant_id: str, election_id: str,
         " choice_hash) VALUES (:id, :t, :e, :d, :ch)",
         {"id": bid, "t": tenant_id, "e": election_id, "d": d["id"],
          "ch": _h(choice)})
+    outbox.emit(db, tenant_id=tenant_id, event_type="voting.ballot_cast",
+                entity_id=bid, payload={"election_id": election_id})
     return {"ballot_id": bid, "receipt": _h(bid + now)}
 
 

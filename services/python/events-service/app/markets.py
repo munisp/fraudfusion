@@ -15,6 +15,7 @@ from fastapi import HTTPException
 
 from .db import Database
 from .voting import _h
+from . import outbox
 
 
 def create_market(db: Database, *, tenant_id: str, name: str,
@@ -71,6 +72,10 @@ def issue_receipt(db: Database, *, tenant_id: str, market_id: str,
         " VALUES (:id, :t, :m, :c, :p, :a, :s)",
         {"id": rid, "t": tenant_id, "m": market_id, "c": collector_id,
          "p": payer_ref, "a": amount_kobo, "s": code})
+    outbox.emit(db, tenant_id=tenant_id,
+                event_type="markets.receipt_issued", entity_id=rid,
+                payload={"market_id": market_id, "collector_id": collector_id,
+                         "amount_kobo": amount_kobo})
     return {"receipt_id": rid, "signed_code": code,
             "amount_kobo": amount_kobo}
 
