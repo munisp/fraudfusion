@@ -65,6 +65,20 @@ plus `X-Tenant-ID` and `X-Staff-Id` headers. All money in kobo (integers).
 | `POST /v1/aid/beneficiaries`, `distributions`, `:pay`, `:reconcile` | Beneficiary-own-wallet-only distribution |
 | `POST /v1/credentials/institutions`, `:status`, `POST /v1/credentials`, `credentials:verify` | Institution-signed credentials; revocation cascades |
 
+## Signed codes (Round 46)
+
+| Route | Purpose |
+|---|---|
+| `POST /v1/keys:ensure` / `:rotate` | Tenant Ed25519 signing key; rotation retires, never strands |
+| `GET /v1/keys/public` | Public keys for offline gate/scanner verification |
+| `POST /v1/tickets/{id}:code` | Issue signed QR payload (`FF1.<payload>.<sig>`), stable per ticket |
+| `POST /v1/units:signed-code` | Signed payload for a product unit code |
+| `POST /v1/codes:verify` | Online verify: signature + live state (admit / reject_voided / stop_sale / …) |
+
+Forgery requires the tenant private key; offline apps need only the public key.
+A photocopied QR still verifies cryptographically — and is caught by scan-count
+and state binding.
+
 ## Network, adapters & scheme watch (Rounds 42–43)
 
 | Route | Purpose |

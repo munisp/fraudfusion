@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 
 from . import adapters as adapters_mod
 from . import aid as aid_mod
+from . import codes as codes_mod
 from . import credentials as cred_mod
 from . import escrow as escrow_mod
 from . import gate as gate_mod
@@ -276,6 +277,14 @@ class FlowRecord(BaseModel):
 
 class SchemeLookup(BaseModel):
     name: str = Field(min_length=1)
+
+
+class UnitCodeIssue(BaseModel):
+    unit_code: str = Field(min_length=1)
+
+
+class CodeVerify(BaseModel):
+    code: str = Field(min_length=8)
 
 class PersonRegister(BaseModel):
     person_ref: str = Field(min_length=1)
@@ -1099,8 +1108,39 @@ def create_app() -> FastAPI:
         return schemes_mod.public_lookup(db, tenant_id=tenant_id,
                                          name=body.name)
 
+
+    # -- Round 46: signed codes (unforgeable QR/barcode payloads) -------------
+
+    @app.post("/v1/keys:ensure", dependencies=deps)
+    def keys_ensure(tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return codes_mod.ensure_key(db, tenant_id=tenant_id)
+
+    @app.post("/v1/keys:rotate", dependencies=deps)
+    def keys_rotate(tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return codes_mod.rotate_key(db, tenant_id=tenant_id)
+
+    @app.get("/v1/keys/public", dependencies=deps)
+    def keys_public(tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return codes_mod.public_keys(db, tenant_id=tenant_id)
+
+    @app.post("/v1/tickets/{ticket_id}:code", dependencies=deps)
+    def ticket_code(ticket_id: str, tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return codes_mod.issue_ticket_code(db, tenant_id=tenant_id,
+                                           ticket_id=ticket_id)
+
+    @app.post("/v1/units:signed-code", dependencies=deps)
+    def unit_code(body: UnitCodeIssue, tenant_id: str = Depends(_tenant),
+                  db: Database = Depends(get_db)) -> dict[str, Any]:
+        return codes_mod.issue_unit_code(db, tenant_id=tenant_id,
+                                         unit_code=body.unit_code)
+
+    @app.post("/v1/codes:verify", dependencies=deps)
+    def code_verify(body: CodeVerify, tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return codes_mod.verify_code(db, tenant_id=tenant_id, code=body.code)
+
     return app
-
-
-# Module-level application object for uvicorn/gunicorn (`app.main:app`).
-app = create_app()
