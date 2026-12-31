@@ -79,11 +79,38 @@ def submit_payable(db: Database, *, tenant_id: str, vendor_id: str,
     return {"payable_id": pid, "state": "submitted", "replayed": False}
 
 
+def record_callback(db: Database, *, tenant_id: str, payable_id: str,
+                    verifier: str, contact_source: str,
+                    beneficiary_match: bool, decision: str) -> dict[str, Any]:
+    """Record the out-of-band callback made after a payee detail change.
+    contact_source must be 'on_file' — a number supplied only in the new
+    message is exactly the attacker's channel."""
+    if contact_source != "on_file":
+        raise HTTPException(
+            status_code=422,
+            detail="contact_source must be 'on_file' — never verify through "
+                   "a number supplied with the change request")
+    p = db.query_one(
+        "SELECT id FROM ev_vendor_payables WHERE id = :id AND tenant_id = :t",
+        {"id": payable_id, "t": tenant_id})
+    if not p:
+        raise HTTPException(status_code=404, detail="payable not found")
+    cid = f"cbk_{secrets.token_hex(12)}"
+    db.execute(
+        "INSERT INTO ev_payee_callbacks (id, tenant_id, payable_id, verifier,"
+        " contact_source, beneficiary_match, decision)"
+        " VALUES (:id, :t, :p, :v, :c, :m, :d)",
+        {"id": cid, "t": tenant_id, "p": payable_id, "v": verifier,
+         "c": contact_source, "m": beneficiary_match, "d": decision})
+    return {"callback_id": cid, "beneficiary_match": beneficiary_match}
+
+
 def approve_payable(db: Database, *, tenant_id: str, payable_id: str,
                     approved_by: str) -> dict[str, Any]:
     """Approve for payment. SoD: approver != submitter. KYB must be
     'verified'. Recent payee-account change puts the payable on_hold instead
-    of approving — the payment-diversion control."""
+    of approving — the payment-diversion control. Lifting that hold requires
+    a recorded callback with beneficiary_match = true."""
     p = db.query_one(
         "SELECT * FROM ev_vendor_payables WHERE id = :id AND tenant_id = :t",
         {"id": payable_id, "t": tenant_id})
@@ -102,7 +129,19 @@ def approve_payable(db: Database, *, tenant_id: str, payable_id: str,
             detail=f"vendor KYB status is {p['vendor_kyb_status']!r}; "
                    "only 'verified' vendors are payable")
 
-    if p["payee_changed_at"]:
+    if p["state"] == "on_hold":
+        # The hold lifts only with a recorded, beneficiary-matching callback.
+        cb = db.query_one(
+            "SELECT id FROM ev_payee_callbacks WHERE tenant_id = :t"
+            " AND payable_id = :p AND beneficiary_match = TRUE",
+            {"t": tenant_id, "p": payable_id})
+        if not cb:
+            raise HTTPException(
+                status_code=409,
+                detail="payable is on_hold — record a beneficiary-matching "
+                       "callback (contact_source='on_file') before approval")
+
+    if p["payee_changed_at"] and p["state"] == "submitted":
         changed = datetime.fromisoformat(str(p["payee_changed_at"]))
         if changed.tzinfo is None:
             changed = changed.replace(tzinfo=timezone.utc)

@@ -23,7 +23,9 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from . import gate as gate_mod
+from . import hospitality as hosp_mod
 from . import tickets as tickets_mod
+from . import transfers as transfers_mod
 from . import vendors as vendors_mod
 from .db import Database, get_db
 
@@ -91,6 +93,8 @@ class ScanItem(BaseModel):
     serial: str = Field(min_length=1)
     client_scan_id: str = Field(min_length=1, max_length=128)
     scanned_at: str | None = None
+    scan_type: str = Field(default="admission")   # admission | reentry
+    lane: str = Field(default="general")          # general | vip
 
 
 class ScanBatch(BaseModel):
@@ -118,6 +122,64 @@ class AttestRequest(BaseModel):
     rail_ref: str = Field(min_length=1)
     settled_at: str
     attested_by: str = Field(min_length=1)
+
+
+class TransferRequest(BaseModel):
+    new_owner_kyc_id: str = Field(min_length=1)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+    reason: str = Field(default="transfer", max_length=200)
+
+
+class TabOpen(BaseModel):
+    booking_ref: str = Field(min_length=1)
+    deposit_kobo: int = Field(ge=0)
+    deposit_verified: bool = False
+
+
+class TabCharge(BaseModel):
+    outlet: str = Field(min_length=1)
+    amount_kobo: int = Field(gt=0)
+    description: str = Field(default="", max_length=300)
+
+
+class CollectionCreate(BaseModel):
+    order_ref: str = Field(min_length=1)
+    order_paid: bool
+    collector_name: str = Field(min_length=1)
+    items: str = Field(min_length=1)
+
+
+class TerminalRegister(BaseModel):
+    serial: str = Field(min_length=1)
+    settlement_account: str = Field(min_length=1)
+    label: str = Field(default="")
+
+
+class TerminalVerify(BaseModel):
+    serial: str = Field(min_length=1)
+    settlement_account: str = Field(min_length=1)
+
+
+class LotReceive(BaseModel):
+    product: str = Field(min_length=1)
+    lot_code: str = Field(min_length=1)
+    supplier_id: str = Field(min_length=1)
+    qty: int = Field(ge=1)
+
+
+class LotQty(BaseModel):
+    qty: int = Field(ge=1)
+
+
+class LotIsolate(BaseModel):
+    qty: int | None = Field(default=None, ge=1)
+
+
+class CallbackRecord(BaseModel):
+    verifier: str = Field(min_length=1)
+    contact_source: str = Field(min_length=1)
+    beneficiary_match: bool
+    decision: str = Field(min_length=1)
 
 
 def create_app() -> FastAPI:
@@ -244,5 +306,116 @@ def create_app() -> FastAPI:
             db, tenant_id=tenant_id, payable_id=payable_id, rail=body.rail,
             rail_ref=body.rail_ref, settled_at=body.settled_at,
             attested_by=body.attested_by)
+
+    @app.post("/v1/payables/{payable_id}:callback", dependencies=deps)
+    def callback(payable_id: str, body: CallbackRecord,
+                 tenant_id: str = Depends(_tenant),
+                 staff_id: str = Depends(_staff),
+                 db: Database = Depends(get_db)) -> dict[str, Any]:
+        return vendors_mod.record_callback(
+            db, tenant_id=tenant_id, payable_id=payable_id,
+            verifier=staff_id, contact_source=body.contact_source,
+            beneficiary_match=body.beneficiary_match, decision=body.decision)
+
+    # -- transfers & replacements ----------------------------------------
+
+    @app.post("/v1/tickets/{ticket_id}:transfer", dependencies=deps)
+    def transfer(ticket_id: str, body: TransferRequest,
+                 tenant_id: str = Depends(_tenant),
+                 db: Database = Depends(get_db)) -> dict[str, Any]:
+        return transfers_mod.transfer_ticket(
+            db, tenant_id=tenant_id, ticket_id=ticket_id,
+            new_owner_kyc_id=body.new_owner_kyc_id,
+            idempotency_key=body.idempotency_key, reason=body.reason)
+
+    # -- hospitality ------------------------------------------------------
+
+    @app.post("/v1/tabs", dependencies=deps)
+    def open_tab(body: TabOpen, tenant_id: str = Depends(_tenant),
+                 db: Database = Depends(get_db)) -> dict[str, Any]:
+        return hosp_mod.open_tab(db, tenant_id=tenant_id,
+                                 booking_ref=body.booking_ref,
+                                 deposit_kobo=body.deposit_kobo,
+                                 deposit_verified=body.deposit_verified)
+
+    @app.post("/v1/tabs/{tab_id}:verify-deposit", dependencies=deps)
+    def verify_deposit(tab_id: str, tenant_id: str = Depends(_tenant),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return hosp_mod.verify_deposit(db, tenant_id=tenant_id, tab_id=tab_id)
+
+    @app.post("/v1/tabs/{tab_id}/charges", dependencies=deps)
+    def charge_tab(tab_id: str, body: TabCharge,
+                   tenant_id: str = Depends(_tenant),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return hosp_mod.charge_tab(db, tenant_id=tenant_id, tab_id=tab_id,
+                                   outlet=body.outlet,
+                                   amount_kobo=body.amount_kobo,
+                                   description=body.description)
+
+    @app.get("/v1/tabs/{tab_id}", dependencies=deps)
+    def get_tab(tab_id: str, tenant_id: str = Depends(_tenant),
+                db: Database = Depends(get_db)) -> dict[str, Any]:
+        return hosp_mod.get_tab(db, tenant_id=tenant_id, tab_id=tab_id)
+
+    @app.post("/v1/collections", dependencies=deps)
+    def create_collection(body: CollectionCreate,
+                          tenant_id: str = Depends(_tenant),
+                          db: Database = Depends(get_db)) -> dict[str, Any]:
+        return hosp_mod.create_collection(
+            db, tenant_id=tenant_id, order_ref=body.order_ref,
+            order_paid=body.order_paid, collector_name=body.collector_name,
+            items=body.items)
+
+    @app.post("/v1/collections/{collection_id}:use", dependencies=deps)
+    def use_collection(collection_id: str, tenant_id: str = Depends(_tenant),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return hosp_mod.use_collection(db, tenant_id=tenant_id,
+                                       collection_id=collection_id)
+
+    @app.post("/v1/terminals", dependencies=deps)
+    def register_terminal(body: TerminalRegister,
+                          tenant_id: str = Depends(_tenant),
+                          db: Database = Depends(get_db)) -> dict[str, Any]:
+        return hosp_mod.register_terminal(
+            db, tenant_id=tenant_id, serial=body.serial,
+            settlement_account=body.settlement_account, label=body.label)
+
+    @app.post("/v1/terminals:verify", dependencies=deps)
+    def verify_terminal(body: TerminalVerify,
+                        tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return hosp_mod.verify_terminal(
+            db, tenant_id=tenant_id, serial=body.serial,
+            settlement_account=body.settlement_account)
+
+    # -- lot traceability -------------------------------------------------
+
+    @app.post("/v1/lots", dependencies=deps)
+    def receive_lot(body: LotReceive, tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return hosp_mod.receive_lot(db, tenant_id=tenant_id,
+                                    product=body.product,
+                                    lot_code=body.lot_code,
+                                    supplier_id=body.supplier_id,
+                                    qty=body.qty)
+
+    @app.post("/v1/lots/{lot_id}:sell", dependencies=deps)
+    def sell_from_lot(lot_id: str, body: LotQty,
+                      tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return hosp_mod.sell_from_lot(db, tenant_id=tenant_id, lot_id=lot_id,
+                                      qty=body.qty)
+
+    @app.post("/v1/lots/{lot_id}:isolate", dependencies=deps)
+    def isolate_lot(lot_id: str, body: LotIsolate,
+                    tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return hosp_mod.isolate_lot(db, tenant_id=tenant_id, lot_id=lot_id,
+                                    qty=body.qty)
+
+    @app.get("/v1/lots/{lot_id}/trace", dependencies=deps)
+    def trace_lot(lot_id: str, tenant_id: str = Depends(_tenant),
+                  db: Database = Depends(get_db)) -> dict[str, Any]:
+        return hosp_mod.trace_lot(db, tenant_id=tenant_id, lot_id=lot_id)
 
     return app

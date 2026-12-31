@@ -42,6 +42,11 @@ def record_scans(db: Database, *, tenant_id: str, event_id: str,
                                 detail="every scan needs a client_scan_id")
         serial = str(s.get("serial") or "").strip()
         scanned_at = str(s.get("scanned_at") or _utcnow())
+        scan_type = str(s.get("scan_type") or "admission").strip()
+        lane = str(s.get("lane") or "general").strip()
+        if scan_type not in ("admission", "reentry"):
+            raise HTTPException(status_code=422,
+                                detail="scan_type must be admission|reentry")
 
         dup = db.query_one(
             "SELECT id FROM ev_gate_scans WHERE tenant_id = :t"
@@ -51,22 +56,43 @@ def record_scans(db: Database, *, tenant_id: str, event_id: str,
             continue
 
         ticket = db.query_one(
-            "SELECT id, state FROM ev_ticket_assets WHERE tenant_id = :t"
-            " AND serial = :s", {"t": tenant_id, "s": serial})
+            "SELECT id, state, tier FROM ev_ticket_assets"
+            " WHERE tenant_id = :t AND serial = :s",
+            {"t": tenant_id, "s": serial})
 
         scan_id = f"scn_{secrets.token_hex(12)}"
         db.execute(
             "INSERT INTO ev_gate_scans (id, tenant_id, event_id, ticket_id,"
-            " gate_id, staff_id, scanned_at, client_scan_id)"
-            " VALUES (:id, :t, :e, :tk, :g, :st, :sa, :c)",
+            " gate_id, staff_id, scanned_at, client_scan_id, scan_type, lane)"
+            " VALUES (:id, :t, :e, :tk, :g, :st, :sa, :c, :k, :l)",
             {"id": scan_id, "t": tenant_id, "e": event_id,
              "tk": ticket["id"] if ticket else None, "g": gate_id,
-             "st": staff_id, "sa": scanned_at, "c": client_id})
+             "st": staff_id, "sa": scanned_at, "c": client_id,
+             "k": scan_type, "l": lane})
 
         if ticket is None:
             anomalies.append(_raise(db, tenant_id, event_id,
                                     "admission_without_sale", None, gate_id,
                                     staff_id, f"unknown serial {serial!r}"))
+            continue
+        if scan_type == "reentry":
+            # Re-entry is separate from first admission: valid only for a
+            # ticket already admitted; never changes state, never double-
+            # counts attendance.
+            if ticket["state"] == "scanned":
+                admitted += 0
+            else:
+                anomalies.append(_raise(db, tenant_id, event_id,
+                                        "invalid_reentry", ticket["id"],
+                                        gate_id, staff_id,
+                                        f"re-entry on {ticket['state']} ticket"))
+            continue
+        if lane == "vip" and ticket["tier"] != "vip":
+            # Separate check at the VIP entrance: informal upgrades die here.
+            anomalies.append(_raise(db, tenant_id, event_id,
+                                    "vip_lane_without_tier", ticket["id"],
+                                    gate_id, staff_id,
+                                    f"{ticket['tier']} ticket at VIP lane"))
             continue
         if ticket["state"] == "sold":
             db.execute(
@@ -141,6 +167,26 @@ def reconcile_event(db: Database, *, tenant_id: str,
         " GROUP BY gate_id, staff_id, type ORDER BY n DESC",
         {"t": tenant_id, "e": event_id})
 
+    # Refund baseline: today's refund value for this event vs the same
+    # day's average across the tenant's other events. A spike after
+    # transfers is the documented refund-fraud signature.
+    today_refunds = db.query_one(
+        "SELECT count(*) AS n, coalesce(sum(r.amount_kobo),0) AS total"
+        " FROM ev_refunds r JOIN ev_ticket_assets a ON a.id = r.ticket_id"
+        " WHERE r.tenant_id = :t AND a.event_id = :e"
+        " AND r.created_at >= date_trunc('day', now())",
+        {"t": tenant_id, "e": event_id})
+    peer_refunds = db.query(
+        "SELECT a.event_id, coalesce(sum(r.amount_kobo),0) AS total"
+        " FROM ev_refunds r JOIN ev_ticket_assets a ON a.id = r.ticket_id"
+        " WHERE r.tenant_id = :t AND a.event_id <> :e"
+        " AND r.created_at >= date_trunc('day', now()) GROUP BY a.event_id",
+        {"t": tenant_id, "e": event_id})
+    peer_avg = (sum(p["total"] for p in peer_refunds) / len(peer_refunds)
+                if peer_refunds else 0)
+    refund_alert = bool(today_refunds["total"] > 0
+                        and today_refunds["total"] > 3 * max(peer_avg, 1))
+
     return {
         "event_id": event_id,
         "ticket_states": {r["state"]: r["n"] for r in sales},
@@ -148,5 +194,9 @@ def reconcile_event(db: Database, *, tenant_id: str,
         "anomalies": anomalies,
         "per_gate_scans": per_gate,
         "per_gate_anomalies": per_gate_anomalies,
+        "refunds_today": {"count": today_refunds["n"],
+                          "total_kobo": today_refunds["total"]},
+        "peer_refund_avg_kobo": peer_avg,
+        "refund_baseline_alert": refund_alert,
         "reconciled_at": _utcnow(),
     }
