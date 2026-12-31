@@ -33,6 +33,7 @@ from . import network as network_mod
 from . import payroll as payroll_mod
 from . import procurement as proc_mod
 from . import registry as registry_mod
+from . import schemes as schemes_mod
 from . import tickets as tickets_mod
 from . import transfers as transfers_mod
 from . import vendors as vendors_mod
@@ -258,6 +259,23 @@ class VerdictHistory(BaseModel):
 
 class AlertUpdate(BaseModel):
     status: str = Field(min_length=1)
+
+
+class SchemeRegister(BaseModel):
+    name: str = Field(min_length=1)
+    operator_id: str | None = None
+    promised_return_pct: float | None = Field(default=None, ge=0)
+    promised_period_days: int | None = Field(default=None, ge=1)
+
+
+class FlowRecord(BaseModel):
+    investor_ref: str = Field(min_length=1)
+    kind: str = Field(min_length=1)
+    amount_kobo: int = Field(gt=0)
+
+
+class SchemeLookup(BaseModel):
+    name: str = Field(min_length=1)
 
 class PersonRegister(BaseModel):
     person_ref: str = Field(min_length=1)
@@ -1044,5 +1062,41 @@ def create_app() -> FastAPI:
                         db: Database = Depends(get_db)) -> dict[str, Any]:
         return adapters_mod.verdict_history(db, tenant_id=tenant_id,
                                             subject=body.subject)
+
+
+    # -- Round 43: investment-scheme early warning ----------------------------
+
+    @app.post("/v1/schemes", dependencies=deps)
+    def register_scheme(body: SchemeRegister,
+                        tenant_id: str = Depends(_tenant),
+                        db: Database = Depends(get_db)) -> dict[str, Any]:
+        return schemes_mod.register_scheme(
+            db, tenant_id=tenant_id, name=body.name,
+            operator_id=body.operator_id,
+            promised_return_pct=body.promised_return_pct,
+            promised_period_days=body.promised_period_days)
+
+    @app.post("/v1/schemes/{scheme_id}/flows", dependencies=deps)
+    def record_flow(scheme_id: str, body: FlowRecord,
+                    tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return schemes_mod.record_flow(db, tenant_id=tenant_id,
+                                       scheme_id=scheme_id,
+                                       investor_ref=body.investor_ref,
+                                       kind=body.kind,
+                                       amount_kobo=body.amount_kobo)
+
+    @app.post("/v1/schemes/{scheme_id}:assess", dependencies=deps)
+    def assess_scheme(scheme_id: str, tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return schemes_mod.assess_scheme(db, tenant_id=tenant_id,
+                                         scheme_id=scheme_id)
+
+    @app.post("/v1/schemes:lookup", dependencies=deps)
+    def scheme_lookup(body: SchemeLookup,
+                      tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return schemes_mod.public_lookup(db, tenant_id=tenant_id,
+                                         name=body.name)
 
     return app
