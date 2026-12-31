@@ -56,6 +56,7 @@ from . import triage as triage_mod
 from . import rings as rings_mod
 from . import forecast as forecast_mod
 from . import innovations as innov_mod
+from . import payments as payments_mod
 from . import tickets as tickets_mod
 from . import transfers as transfers_mod
 from . import vendors as vendors_mod
@@ -1788,6 +1789,65 @@ def create_app() -> FastAPI:
         from pathlib import Path
         from fastapi.responses import HTMLResponse
         html = (Path(__file__).parent / "verify_page.html").read_text()
+        return HTMLResponse(html)
+
+    # -- Round 59: cashless-venue payee codes (anti QR-swap) ------------------
+
+    @app.post("/v1/merchants", dependencies=deps)
+    def merchant_register(body: dict, tenant_id: str = Depends(_tenant),
+                          db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payments_mod.register_merchant(
+            db, tenant_id=tenant_id, name=str(body.get("name", "")),
+            stall_ref=str(body.get("stall_ref", "")))
+
+    @app.post("/v1/terminals/{terminal_id}:bind", dependencies=deps)
+    def terminal_bind(terminal_id: str, body: dict,
+                      tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payments_mod.bind_terminal(
+            db, tenant_id=tenant_id, terminal_id=terminal_id,
+            merchant_id=str(body.get("merchant_id", "")),
+            event_id=body.get("event_id"))
+
+    @app.post("/v1/terminals/{terminal_id}:payee-code", dependencies=deps)
+    def payee_code(terminal_id: str, tenant_id: str = Depends(_tenant),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payments_mod.issue_payee_code(db, tenant_id=tenant_id,
+                                             terminal_id=terminal_id)
+
+    @app.get("/v1/public/pay")
+    def public_pay(code: str,
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payments_mod.public_payee_lookup(db, code=code)
+
+    @app.post("/v1/public/pay/confirm")
+    def public_pay_confirm(body: dict,
+                           db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payments_mod.confirm_payment(
+            db, terminal_id=str(body.get("terminal_id", "")),
+            merchant_id=str(body.get("merchant_id", "")),
+            tenant_id=str(body.get("tenant_id", "")),
+            amount_kobo=int(body.get("amount_kobo", 0)))
+
+    @app.post("/v1/public/pay/report-wrong-merchant")
+    def public_pay_report(body: dict,
+                          db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payments_mod.report_wrong_merchant(
+            db, terminal_id=str(body.get("terminal_id", "")),
+            merchant_id=str(body.get("merchant_id", "")),
+            tenant_id=str(body.get("tenant_id", "")))
+
+    @app.get("/v1/events/{event_id}/swap-alerts", dependencies=deps)
+    def swap_alerts(event_id: str, tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return payments_mod.swap_alerts(db, tenant_id=tenant_id,
+                                        event_id=event_id)
+
+    @app.get("/pay", include_in_schema=False)
+    def pay_page() -> Any:
+        from pathlib import Path
+        from fastapi.responses import HTMLResponse
+        html = (Path(__file__).parent / "pay_page.html").read_text()
         return HTMLResponse(html)
 
     return app

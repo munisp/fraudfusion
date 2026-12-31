@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FraudFusion Pay — confirm before you pay</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { font-family: system-ui, sans-serif; background: #101418; color: #eee;
+         min-height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 14px; background: #1a2129; font-size: 14px; }
+  #card { flex: 1; display: flex; flex-direction: column; align-items: center;
+          justify-content: center; text-align: center; padding: 24px; gap: 10px; }
+  .merchant { font-size: clamp(28px, 8vw, 48px); font-weight: 800; }
+  .meta { font-size: 16px; opacity: .85; }
+  .ok { color: #35d07f; } .bad { color: #ff6b5e; }
+  #paybox { width: 100%; max-width: 520px; padding: 16px; display: none; }
+  #paybox input { width: 100%; padding: 12px; font-size: 18px; border-radius: 8px;
+    border: 1px solid #333; background: #242c36; color: #eee; }
+  #paybox button { margin-top: 10px; width: 100%; padding: 14px; font-size: 17px;
+    border: 0; border-radius: 8px; }
+  #confirmBtn { background: #0e7a3d; color: #fff; }
+  #reportBtn { background: transparent; color: #ff6b5e;
+    border: 1px solid #ff6b5e !important; }
+  footer { padding: 12px; font-size: 12px; color: #7c8a99; text-align: center; }
+</style>
+</head>
+<body>
+<header><strong>FraudFusion Pay</strong> — server-verified merchant</header>
+<div id="card">
+  <div class="merchant" id="merchant">…</div>
+  <div class="meta" id="meta"></div>
+</div>
+<div id="paybox">
+  <input id="amount" type="number" min="1" placeholder="Amount (NGN)">
+  <button id="confirmBtn" onclick="confirmPay()">Confirm payment</button>
+  <button id="reportBtn" onclick="reportWrong()">This is not the merchant I expected</button>
+</div>
+<footer>The merchant name above comes from the FraudFusion server — never
+from the QR sticker. If the name is wrong, stop and tap the report button.</footer>
+<script>
+const $ = id => document.getElementById(id);
+let payee = null;
+async function load(code) {
+  try {
+    const r = await fetch("/v1/public/pay?code=" + encodeURIComponent(code));
+    const d = await r.json();
+    if (d.verdict !== "payee_ok") {
+      $("merchant").textContent = "DO NOT PAY";
+      $("merchant").className = "merchant bad";
+      $("meta").textContent = d.detail || "This code is not a registered merchant.";
+      return;
+    }
+    payee = d;
+    $("merchant").textContent = d.merchant_name;
+    $("merchant").className = "merchant ok";
+    $("meta").textContent = `Stall ${d.stall_ref}` +
+      (d.terminal_label ? ` · ${d.terminal_label}` : "");
+    $("paybox").style.display = "block";
+  } catch (e) {
+    $("merchant").textContent = "UNVERIFIED";
+    $("merchant").className = "merchant bad";
+    $("meta").textContent = "Service unreachable — do not pay yet.";
+  }
+}
+async function confirmPay() {
+  const amt = Number($("amount").value);
+  if (!payee || !amt || amt <= 0) return;
+  const r = await fetch("/v1/public/pay/confirm", { method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({ terminal_id: payee.terminal_id,
+      merchant_id: payee.merchant_id, tenant_id: payee.tenant_id,
+      amount_kobo: Math.round(amt * 100) }) });
+  const d = await r.json();
+  $("merchant").textContent = r.ok ? "CONFIRMED" : "FAILED";
+  $("merchant").className = "merchant " + (r.ok ? "ok" : "bad");
+  $("meta").textContent = r.ok ? `Payment ${d.payment_id} recorded.`
+                               : (d.detail || "Could not record payment.");
+}
+async function reportWrong() {
+  if (!payee) return;
+  await fetch("/v1/public/pay/report-wrong-merchant", { method: "POST",
+    headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({ terminal_id: payee.terminal_id,
+      merchant_id: payee.merchant_id, tenant_id: payee.tenant_id }) });
+  $("meta").textContent = "Reported — staff will inspect this stall's QR now.";
+}
+const q = new URLSearchParams(location.search).get("code");
+if (q) load(q); else { $("merchant").textContent = "NO CODE";
+  $("meta").textContent = "Open this page by scanning a merchant QR."; }
+</script>
+</body>
+</html>

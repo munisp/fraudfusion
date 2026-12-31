@@ -243,3 +243,29 @@ as the honest bridge until the Temporal worker binds the activities.
 closing the "fake poster QR" phishing pattern. Backed by `GET /v1/public/verify`,
 which reads the tenant from the signed payload (attacker input can't steer the lookup:
 a forged payload fails signature verification anyway). Rate limiting is the edge's job.
+
+## Signed payee codes (Round 59)
+
+Cashless-venue anti-QR-swap: a printed QR is just a carrier — trust comes from the
+signature plus SERVER-rendered merchant identity, never the sticker.
+
+- `POST /v1/merchants` {name, stall_ref} — register a trader (replay-safe per stall).
+- `POST /v1/terminals/{id}:bind` {merchant_id, event_id} — bind a POS terminal to a
+  merchant + event; only bound terminals can issue payee codes (409 otherwise).
+- `POST /v1/terminals/{id}:payee-code` → {payee_code: "FF1.…"} — Ed25519-signed code
+  whose payload pins {tenant, terminal, merchant, event}; a swapped/reprinted sticker
+  can't forge it.
+- `GET /v1/public/pay?code=FF1.…` — token-free lookup: verifies the signature, rejects
+  forged/non-payee codes, rejects venue mismatch (payload event ≠ terminal's current
+  event), and returns the merchant name/stall rendered by the server.
+- `GET /pay?code=…` — payer confirmation page: merchant name in large type (green
+  "payee_ok" / red "DO NOT PAY"), amount confirm, and a "not the merchant I expected"
+  report button.
+- `POST /v1/public/pay/confirm` — records a confirmed payment intent.
+- `POST /v1/public/pay/report-wrong-merchant` — payer fraud report; emits
+  `payments.wrong_merchant_report`.
+- `GET /v1/events/{id}/swap-alerts` — staff view: terminals with wrong-merchant
+  reports, i.e. suspected QR-swap fraud.
+
+Tests: `tests/test_round59_payee_codes.py` (6) — server-rendered name, unbound 409,
+venue mismatch reject, forged code reject, confirm + report + alert count, page served.
