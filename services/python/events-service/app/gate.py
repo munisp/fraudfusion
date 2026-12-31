@@ -57,7 +57,8 @@ def record_scans(db: Database, *, tenant_id: str, event_id: str,
 
         ticket = db.query_one(
             "SELECT id, state, tier FROM ev_ticket_assets"
-            " WHERE tenant_id = :t AND serial = :s",
+            " WHERE tenant_id = :t"
+            " AND (serial = :s OR serial_human = :s OR id = :s)",
             {"t": tenant_id, "s": serial})
 
         scan_id = f"scn_{secrets.token_hex(12)}"

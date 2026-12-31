@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>FraudFusion Gate Scanner</title>
+<style>
+  :root { --green:#0e7a3d; --red:#b3261e; --amber:#9a6a00; --ink:#101418; }
+  * { box-sizing: border-box; margin: 0; }
+  body { font-family: system-ui, sans-serif; background: var(--ink); color: #eee;
+         min-height: 100vh; display: flex; flex-direction: column; }
+  header { padding: 10px 14px; display: flex; justify-content: space-between;
+           align-items: center; background: #1a2129; font-size: 14px; }
+  #net { padding: 3px 10px; border-radius: 999px; font-weight: 600; }
+  .online { background: var(--green); } .offline { background: var(--amber); color:#111; }
+  #verdict { flex: 1; display: flex; flex-direction: column; align-items: center;
+             justify-content: center; text-align: center; padding: 20px; gap: 8px; }
+  #verdict .big { font-size: clamp(40px, 12vw, 90px); font-weight: 800; letter-spacing: 1px; }
+  #verdict .sub { font-size: 18px; opacity: .9; max-width: 560px; }
+  #verdict.admit { background: var(--green); }
+  #verdict.deny { background: var(--red); }
+  #verdict.warn { background: var(--amber); color: #111; }
+  #video { width: 100%; max-height: 34vh; object-fit: cover; background: #000; }
+  #bar { display: flex; gap: 8px; padding: 10px; background: #1a2129; flex-wrap: wrap; }
+  #bar button, #bar select, #bar input { font-size: 15px; padding: 10px 12px;
+    border-radius: 8px; border: 1px solid #333; background: #242c36; color: #eee; }
+  #bar button { cursor: pointer; }
+  #stats { padding: 6px 14px; font-size: 13px; color: #9fb0c0; display: flex;
+           justify-content: space-between; }
+  #setup { position: fixed; inset: 0; background: rgba(10,14,18,.97); padding: 24px;
+           overflow: auto; display: none; z-index: 10; }
+  #setup h2 { margin-bottom: 12px; }
+  #setup label { display: block; margin: 10px 0 4px; font-size: 13px; color: #9fb0c0; }
+  #setup input, #setup select { width: 100%; padding: 10px; font-size: 15px;
+    border-radius: 8px; border: 1px solid #333; background: #242c36; color: #eee; }
+  #setup button { margin-top: 16px; padding: 12px 20px; font-size: 16px;
+    border: 0; border-radius: 8px; background: var(--green); color: #fff; }
+  #queue { color: #ffcf5c; }
+</style>
+</head>
+<body>
+<header>
+  <strong>Gate Scanner</strong>
+  <span id="net" class="offline">checking…</span>
+</header>
+<video id="video" playsinline muted></video>
+<div id="verdict"><div class="big">READY</div>
+  <div class="sub">Point the camera at a ticket QR code.</div></div>
+<div id="stats">
+  <span id="count">admitted 0 · denied 0</span>
+  <span id="queue"></span>
+</div>
+<div id="bar">
+  <button id="btnSetup">Setup</button>
+  <button id="btnPack">Download offline pack</button>
+  <button id="btnSync">Sync queue</button>
+  <select id="lane"><option value="general">general lane</option>
+    <option value="vip">VIP lane</option></select>
+  <input id="manual" placeholder="manual serial FF-…" style="flex:1;min-width:160px">
+  <button id="btnManual">Check</button>
+</div>
+
+<div id="setup">
+  <h2>Scanner setup</h2>
+  <label>API base URL</label><input id="cfgBase" placeholder="https://api.example.com">
+  <label>Internal token</label><input id="cfgToken" type="password">
+  <label>Tenant ID</label><input id="cfgTenant">
+  <label>Gate ID</label><input id="cfgGate" value="gate-1">
+  <label>Staff ID</label><input id="cfgStaff" value="staff-1">
+  <label>Event</label><select id="cfgEvent"></select>
+  <button id="btnSave">Save &amp; close</button>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const cfg = JSON.parse(localStorage.getItem("ff_gate_cfg") || "{}");
+const queue = JSON.parse(localStorage.getItem("ff_gate_queue") || "[]");
+const admittedLocal = new Set(JSON.parse(localStorage.getItem("ff_gate_admitted") || "[]"));
+let offlinePack = JSON.parse(localStorage.getItem("ff_gate_pack") || "null");
+let counts = { admit: 0, deny: 0 };
+let detector = null, scanning = false, lastCode = "", lastAt = 0;
+
+["cfgBase","cfgToken","cfgTenant","cfgGate","cfgStaff"].forEach(k => {
+  if (cfg[k]) $(k).value = cfg[k];
+});
+if (!cfg.base) $("cfgBase").value = location.origin;
+
+function headers() {
+  return { "Content-Type": "application/json",
+           "X-Internal-Token": cfg.token || "",
+           "X-Tenant-ID": cfg.tenant || "",
+           "X-Staff-Id": cfg.staff || "staff-1" };
+}
+function base() { return (cfg.base || location.origin).replace(/\/$/, ""); }
+
+function persist() {
+  localStorage.setItem("ff_gate_cfg", JSON.stringify(cfg));
+  localStorage.setItem("ff_gate_queue", JSON.stringify(queue));
+  localStorage.setItem("ff_gate_pack", JSON.stringify(offlinePack));
+  localStorage.setItem("ff_gate_admitted",
+    JSON.stringify([...admittedLocal].slice(-5000)));
+}
+
+function beep(ok) {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = ok ? 880 : 220; o.connect(g); g.connect(ctx.destination);
+    g.gain.setValueAtTime(0.25, ctx.currentTime);
+    o.start(); o.stop(ctx.currentTime + (ok ? 0.12 : 0.4));
+  } catch (e) {}
+}
+
+function show(kind, big, sub) {
+  const v = $("verdict");
+  v.className = kind;
+  v.querySelector(".big").textContent = big;
+  v.querySelector(".sub").textContent = sub || "";
+  beep(kind === "admit");
+  $("count").textContent = `admitted ${counts.admit} · denied ${counts.deny}`;
+  if (navigator.vibrate) navigator.vibrate(kind === "admit" ? 60 : [80, 60, 80]);
+}
+
+// ---- mod-97 human serial check (currency practice, offline) ----
+const ALPH = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+function serialOK(s) {
+  s = (s || "").trim().toUpperCase();
+  const p = s.split("-");
+  if (p.length !== 5 || p[0] !== "FF") return false;
+  const body = p.slice(1, 4).join(""), cd = p[4];
+  if (body.length !== 12 || !/^\d{2}$/.test(cd)) return false;
+  let num = "";
+  for (const c of body) { const i = ALPH.indexOf(c); if (i < 0) return false;
+    num += String(i); }
+  // big-int mod 97
+  let rem = 0;
+  for (const ch of num + "00") rem = (rem * 10 + Number(ch)) % 97;
+  return 98 - rem === Number(cd);
+}
+
+// ---- FF1 / FF2 parsing ----
+function b64url(s) {
+  s = s.replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  return Uint8Array.from(atob(s), c => c.charCodeAt(0));
+}
+function parseCode(text) {
+  const parts = text.split(".");
+  if (parts.length !== 3 || !["FF1", "FF2"].includes(parts[0])) return null;
+  try {
+    return { version: parts[0],
+             payload: JSON.parse(new TextDecoder().decode(b64url(parts[1]))),
+             body: parts[1], sig: b64url(parts[2]) };
+  } catch (e) { return null; }
+}
+
+// ---- online verify ----
+async function verifyOnline(code) {
+  const live = code.version === "FF2";
+  const r = await fetch(base() + (live ? "/v1/codes:verify-live" : "/v1/codes:verify"),
+    { method: "POST", headers: headers(), body: JSON.stringify({ code: codeRaw }) });
+  if (!r.ok) return { verdict: "reject", detail: "server " + r.status };
+  return r.json();
+}
+
+// ---- offline verify: Ed25519 via WebCrypto + cached manifest roster ----
+const keyCache = {};
+async function pubKey(kid) {
+  if (keyCache[kid]) return keyCache[kid];
+  const k = (offlinePack?.keys || []).find(x => x.key_id === kid);
+  if (!k) return null;
+  const key = await crypto.subtle.importKey("raw", b64url(k.public_key),
+    { name: "Ed25519" }, false, ["verify"]);
+  keyCache[kid] = key; return key;
+}
+async function verifyOffline(parsed) {
+  const key = await pubKey(parsed.payload.k);
+  if (!key) return { verdict: "reject", detail: "no public key in offline pack" };
+  const ok = await crypto.subtle.verify({ name: "Ed25519" }, key,
+    parsed.sig, new TextEncoder().encode(parsed.body));
+  if (!ok) return { verdict: "reject", detail: "forged signature" };
+  if (parsed.payload.tn !== cfg.tenant)
+    return { verdict: "reject", detail: "wrong tenant" };
+  if (parsed.version === "FF2") {
+    const w = Math.floor(Date.now() / 1000 / 120);
+    if (Math.abs(w - parsed.payload.w) > 1)
+      return { verdict: "reject", detail: "stale live code (screenshot?)" };
+  }
+  const roster = offlinePack?.manifest;
+  if (roster) {
+    if ((roster.blocked || []).includes(parsed.payload.id))
+      return { verdict: "reject", detail: "blocked (voided/refunded)" };
+    if (roster.valid && !roster.valid.includes(parsed.payload.id))
+      return { verdict: "reject", detail: "not in event roster" };
+  }
+  if (admittedLocal.has(parsed.payload.id))
+    return { verdict: "already_scanned", detail: "already admitted (offline)" };
+  return { verdict: "admit", detail: "offline signature OK" };
+}
+
+// ---- scan recording (idempotent, queue when offline) ----
+let codeRaw = "";
+async function recordScan(parsed) {
+  const item = { serial: parsed.payload.id,
+                 client_scan_id: crypto.randomUUID(),
+                 scanned_at: new Date().toISOString(),
+                 scan_type: "admission", lane: $("lane").value };
+  queue.push(item); persist(); updateQueue();
+  syncQueue();
+}
+function updateQueue() {
+  $("queue").textContent = queue.length ? `queued ${queue.length}` : "";
+}
+async function syncQueue() {
+  if (!queue.length || !cfg.event) return;
+  const batch = queue.splice(0, queue.length);
+  try {
+    const r = await fetch(base() + `/v1/events/${cfg.event}/gate:scan`, {
+      method: "POST", headers: headers(),
+      body: JSON.stringify({ gate_id: cfg.gate || "gate-1", scans: batch }) });
+    if (!r.ok) throw new Error("server " + r.status);
+  } catch (e) { queue.unshift(...batch); }
+  persist(); updateQueue();
+}
+
+// ---- main scan handler ----
+async function onCode(text) {
+  const now = Date.now();
+  if (text === lastCode && now - lastAt < 4000) return;  // debounce
+  lastCode = text; lastAt = now;
+  const parsed = parseCode(text);
+  if (!parsed) { counts.deny++; show("deny", "DENY", "not a FraudFusion code"); return; }
+  codeRaw = text;
+  let v;
+  try { v = await verifyOnline(parsed); }
+  catch (e) { v = await verifyOffline(parsed); }
+  if (v.verdict === "admit") {
+    counts.admit++; admittedLocal.add(parsed.payload.id);
+    show("admit", "ADMIT", v.detail || "");
+    await recordScan(parsed);
+  } else if (["already_scanned", "not_sold_yet", "refund_held"].includes(v.verdict)) {
+    counts.deny++; show("warn", v.verdict.replace(/_/g, " ").toUpperCase(), v.detail || "");
+  } else {
+    counts.deny++; show("deny", "DENY", v.detail || v.verdict);
+  }
+  persist();
+}
+
+// ---- camera ----
+async function startCamera() {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia(
+      { video: { facingMode: "environment" } });
+    $("video").srcObject = stream; await $("video").play();
+    if ("BarcodeDetector" in window) {
+      detector = new BarcodeDetector({ formats: ["qr_code"] });
+      scanning = true; tick();
+    } else {
+      show("warn", "NO SCANNER", "Browser lacks BarcodeDetector — use manual serial entry.");
+    }
+  } catch (e) {
+    show("warn", "NO CAMERA", "Camera unavailable — use manual serial entry.");
+  }
+}
+async function tick() {
+  if (!scanning) return;
+  try {
+    const codes = await detector.detect($("video"));
+    if (codes.length) onCode(codes[0].rawValue);
+  } catch (e) {}
+  requestAnimationFrame(tick);
+}
+
+// ---- UI wiring ----
+$("btnSetup").onclick = async () => {
+  $("setup").style.display = "block";
+  if (cfg.token && cfg.tenant) {
+    try {
+      const r = await fetch(base() + "/v1/events", { headers: headers() });
+      const d = await r.json();
+      $("cfgEvent").innerHTML = (d.events || []).map(e =>
+        `<option value="${e.event_id}" ${e.event_id === cfg.event ? "selected" : ""}>${e.name} (${e.event_id})</option>`).join("");
+    } catch (e) {}
+  }
+};
+$("btnSave").onclick = () => {
+  cfg.base = $("cfgBase").value; cfg.token = $("cfgToken").value;
+  cfg.tenant = $("cfgTenant").value; cfg.gate = $("cfgGate").value;
+  cfg.staff = $("cfgStaff").value; cfg.event = $("cfgEvent").value || cfg.event;
+  persist(); $("setup").style.display = "none"; setNet();
+};
+$("btnPack").onclick = async () => {
+  if (!cfg.event) { alert("Pick an event in Setup first."); return; }
+  try {
+    const [keys, manifest] = await Promise.all([
+      fetch(base() + "/v1/keys/public", { headers: headers() }).then(r => r.json()),
+      fetch(base() + `/v1/events/${cfg.event}/manifest`, { headers: headers() }).then(r => r.json())]);
+    offlinePack = { keys: keys.keys || [], manifest, at: Date.now() };
+    persist(); alert("Offline pack ready — gate works without network now.");
+  } catch (e) { alert("Download failed: " + e.message); }
+};
+$("btnSync").onclick = syncQueue;
+$("btnManual").onclick = () => {
+  const s = $("manual").value;
+  if (!serialOK(s)) { counts.deny++; show("deny", "DENY", "serial fails check-digit arithmetic"); return; }
+  show("warn", "VALID SERIAL", "Arithmetic OK — verify registration online when network returns.");
+};
+async function setNet() {
+  try {
+    const r = await fetch(base() + "/health", { cache: "no-store" });
+    $("net").textContent = r.ok ? "online" : "offline";
+    $("net").className = r.ok ? "online" : "offline";
+    if (r.ok) syncQueue();
+  } catch (e) { $("net").textContent = "offline"; $("net").className = "offline"; }
+}
+setNet(); setInterval(setNet, 15000); updateQueue(); startCamera();
+if (!cfg.token) $("setup").style.display = "block";
+</script>
+</body>
+</html>

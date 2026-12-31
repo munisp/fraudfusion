@@ -27,6 +27,7 @@ from fastapi import HTTPException
 
 from .db import Database
 from . import fortify as _fortify
+from . import currency as currency_mod
 
 
 def _utcnow() -> str:
@@ -93,6 +94,9 @@ def mint_tickets(db: Database, *, tenant_id: str, event_id: str,
     root = _fortify.seal_mint_batch(db, tenant_id=tenant_id,
                                     batch_key=idempotency_key,
                                     ticket_ids=ids)
+    # Currency-grade serials: every minted ticket gets a check-digit human
+    # serial (mod-97, bank-note style) at mint time.
+    currency_mod.assign_serials(db, tenant_id=tenant_id)
     return {"minted": len(ids), "replayed": False, "ticket_ids": ids,
             "merkle_root": root}
 

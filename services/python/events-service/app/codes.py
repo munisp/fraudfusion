@@ -103,13 +103,15 @@ def public_keys(db: Database, *, tenant_id: str) -> dict[str, Any]:
 
 
 def _sign(db: Database, tenant_id: str, entity_type: str,
-          entity_id: str) -> str:
+          entity_id: str, extra: dict | None = None) -> str:
     from cryptography.hazmat.primitives.asymmetric.ed25519 import (
         Ed25519PrivateKey)
     key = _active_key(db, tenant_id)
     priv = Ed25519PrivateKey.from_private_bytes(_b64d(key["private_key"]))
     payload = {"v": 1, "t": entity_type, "tn": tenant_id, "id": entity_id,
                "n": secrets.token_hex(8), "k": key["id"]}
+    if extra:
+        payload.update(extra)
     body = _b64e(json.dumps(payload, separators=(",", ":")).encode())
     sig = _b64e(priv.sign(body.encode()))
     return f"FF1.{body}.{sig}"
@@ -118,8 +120,8 @@ def _sign(db: Database, tenant_id: str, entity_type: str,
 def issue_ticket_code(db: Database, *, tenant_id: str,
                       ticket_id: str) -> dict[str, Any]:
     row = db.query_one(
-        "SELECT state, signed_code FROM ev_ticket_assets"
-        " WHERE id = :id AND tenant_id = :t",
+        "SELECT state, signed_code, event_id, unit_price_kobo"
+        " FROM ev_ticket_assets WHERE id = :id AND tenant_id = :t",
         {"id": ticket_id, "t": tenant_id})
     if not row:
         raise HTTPException(status_code=404, detail="ticket not found")
@@ -128,7 +130,12 @@ def issue_ticket_code(db: Database, *, tenant_id: str,
             status_code=409,
             detail=f"ticket is '{row['state']}' — no code issued")
     if not row["signed_code"]:
-        code = _sign(db, tenant_id, "ticket", ticket_id)
+        # Denomination binding (currency practice): the signed payload
+        # carries the event and face value, so a code cloned onto a
+        # cheaper/dearer ticket fails binding at verification.
+        code = _sign(db, tenant_id, "ticket", ticket_id,
+                     extra={"ev": row["event_id"],
+                            "p": int(row["unit_price_kobo"] or 0)})
         db.execute(
             "UPDATE ev_ticket_assets SET signed_code = :c"
             " WHERE id = :id AND tenant_id = :t",
@@ -191,12 +198,20 @@ def verify_code(db: Database, *, tenant_id: str,
     # Signature valid — now bind to live state.
     if payload.get("t") == "ticket":
         t = db.query_one(
-            "SELECT state FROM ev_ticket_assets"
+            "SELECT state, event_id, unit_price_kobo FROM ev_ticket_assets"
             " WHERE id = :id AND tenant_id = :t",
             {"id": payload["id"], "t": tenant_id})
         if not t:
             return {"signature": "valid", "verdict": "reject",
                     "detail": "unknown ticket"}
+        # Denomination binding: event + face value must match the record.
+        if "ev" in payload and payload["ev"] != t["event_id"]:
+            return {"signature": "valid", "verdict": "reject",
+                    "detail": "denomination mismatch — bound event differs"}
+        if "p" in payload and int(payload["p"]) != int(
+                t["unit_price_kobo"] or 0):
+            return {"signature": "valid", "verdict": "reject",
+                    "detail": "denomination mismatch — bound price differs"}
         verdict = {"issued": "not_sold_yet", "sold": "admit",
                    "scanned": "already_scanned", "refund_held": "refund_held",
                    "refunded": "reject_refunded", "voided": "reject_voided"

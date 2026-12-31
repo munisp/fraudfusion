@@ -37,6 +37,8 @@ from . import payroll as payroll_mod
 from . import procurement as proc_mod
 from . import registry as registry_mod
 from . import schemes as schemes_mod
+from . import studio as studio_mod
+from . import currency as currency_mod
 from . import tickets as tickets_mod
 from . import transfers as transfers_mod
 from . import vendors as vendors_mod
@@ -302,6 +304,16 @@ class EventControls(BaseModel):
     transfer_lock_hours: int | None = Field(default=None, ge=0, le=720)
     per_buyer_limit: int | None = Field(default=None, ge=0, le=1000)
 
+
+class TemplateCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    design: dict = Field(default_factory=dict)
+
+
+class InspectRequest(BaseModel):
+    code: str = Field(min_length=8)
+    serial: str | None = None
+
 class PersonRegister(BaseModel):
     person_ref: str = Field(min_length=1)
     identity_raw: str = Field(min_length=4)
@@ -455,6 +467,18 @@ def create_app() -> FastAPI:
             {"id": eid, "t": tenant_id, "n": body.name, "v": body.venue,
              "sa": body.starts_at, "c": body.capacity})
         return {"event_id": eid, "status": "open"}
+
+    @app.get("/v1/events", dependencies=deps)
+    def list_events(tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        rows = db.query(
+            "SELECT id, name, venue, starts_at, capacity, status"
+            " FROM ev_events WHERE tenant_id = :t ORDER BY starts_at DESC",
+            {"t": tenant_id})
+        return {"events": [
+            {"event_id": r["id"], "name": r["name"], "venue": r["venue"],
+             "starts_at": str(r["starts_at"]), "capacity": r["capacity"],
+             "status": r["status"]} for r in rows]}
 
     @app.post("/v1/events/{event_id}/tickets:mint", dependencies=deps)
     def mint(event_id: str, body: MintRequest,
@@ -1177,6 +1201,13 @@ def create_app() -> FastAPI:
         html = (Path(__file__).parent / "admin_console.html").read_text()
         return HTMLResponse(html)
 
+    @app.get("/gate", include_in_schema=False)
+    def gate_scanner() -> Any:
+        from pathlib import Path
+        from fastapi.responses import HTMLResponse
+        html = (Path(__file__).parent / "gate_scanner.html").read_text()
+        return HTMLResponse(html)
+
 
     # -- Round 48: ticket fortification ---------------------------------------
 
@@ -1212,5 +1243,54 @@ def create_app() -> FastAPI:
                          db: Database = Depends(get_db)) -> dict[str, Any]:
         return fortify_mod.batch_provenance(db, tenant_id=tenant_id,
                                             batch_key=batch_key)
+
+    # -- Round 49: planner ticket studio + currency-grade security ------------
+
+    @app.post("/v1/studio/templates", dependencies=deps)
+    def studio_create_template(body: TemplateCreate,
+                               tenant_id: str = Depends(_tenant),
+                               db: Database = Depends(get_db)) -> dict[str, Any]:
+        return studio_mod.create_template(db, tenant_id=tenant_id,
+                                          name=body.name, design=body.design)
+
+    @app.get("/v1/studio/templates", dependencies=deps)
+    def studio_list_templates(tenant_id: str = Depends(_tenant),
+                              db: Database = Depends(get_db)) -> dict[str, Any]:
+        return studio_mod.list_templates(db, tenant_id=tenant_id)
+
+    @app.get("/v1/tickets/{ticket_id}/qr.png", dependencies=deps)
+    def ticket_qr(ticket_id: str, tenant_id: str = Depends(_tenant),
+                  db: Database = Depends(get_db)) -> Any:
+        return studio_mod.ticket_qr_png(db, tenant_id=tenant_id,
+                                        ticket_id=ticket_id)
+
+    @app.get("/v1/events/{event_id}/print-sheet.pdf", dependencies=deps)
+    def print_sheet(event_id: str, batch_key: str,
+                    template_id: str | None = None,
+                    tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> Any:
+        return studio_mod.print_sheet_pdf(db, tenant_id=tenant_id,
+                                          event_id=event_id,
+                                          batch_key=batch_key,
+                                          template_id=template_id)
+
+    @app.get("/v1/events/{event_id}/attendees.csv", dependencies=deps)
+    def attendees(event_id: str, tenant_id: str = Depends(_tenant),
+                  db: Database = Depends(get_db)) -> Any:
+        return studio_mod.attendees_csv(db, tenant_id=tenant_id,
+                                        event_id=event_id)
+
+    @app.post("/v1/codes:inspect", dependencies=deps)
+    def code_inspect(body: InspectRequest, tenant_id: str = Depends(_tenant),
+                     db: Database = Depends(get_db)) -> dict[str, Any]:
+        return currency_mod.inspect_code(db, tenant_id=tenant_id,
+                                         code=body.code,
+                                         serial=body.serial)
+
+    @app.get("/v1/batches/{batch_key}/serial-audit", dependencies=deps)
+    def serial_audit(batch_key: str, tenant_id: str = Depends(_tenant),
+                     db: Database = Depends(get_db)) -> dict[str, Any]:
+        return currency_mod.serial_continuity_audit(
+            db, tenant_id=tenant_id, batch_key=batch_key)
 
     return app

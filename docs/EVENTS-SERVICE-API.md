@@ -109,3 +109,37 @@ and state binding.
 | `GET /v1/events/{id}/manifest` | Signed valid/blocked roster — full offline gate authority |
 | `POST /v1/events/{id}:controls` | Set transfer_lock_hours (0–720) and per_buyer_limit |
 | `GET /v1/batches/{key}/provenance` | Merkle-rooted print-run provenance per mint batch |
+
+## Ticket studio + currency-grade security (Round 49)
+
+| Route | Purpose |
+|---|---|
+| `POST /v1/studio/templates` | Create design template (colors, tagline, footer) — replay-safe on name |
+| `GET /v1/studio/templates` | List tenant templates |
+| `GET /v1/tickets/{id}/qr.png` | PNG QR of the ticket's signed FF1 code |
+| `GET /v1/events/{id}/print-sheet.pdf?batch_key=…&template_id=…` | Print-ready A4 sheet, 8 template-styled cards/page + merkle provenance page |
+| `GET /v1/events/{id}/attendees.csv` | Door/marketing list export (ticket, serial, state, owner, price) |
+| `POST /v1/codes:inspect` | Multi-layer inspection: serial arithmetic, registration, signature, live state, batch merkle provenance |
+| `GET /v1/batches/{key}/serial-audit` | Banknote-run audit: serialized/valid/duplicate counts, audit_pass |
+
+Currency practices applied: mod-97 check-digit human serials (`FF-XXXX-XXXX-XXXX-CD`,
+offline-verifiable, assigned at mint), denomination binding (event + face value signed
+into the FF1 payload — a code moved across events or re-priced rejects at verify),
+serial continuity audits per print run, and one-call multi-layer inspection.
+
+## Gate scanner app (Round 50)
+
+`GET /gate` — dedicated scanner PWA page for event officials (no install; open in the
+phone browser, add to home screen).
+
+- Camera QR scanning (native BarcodeDetector; manual serial fallback with offline
+  mod-97 check-digit verification)
+- Online mode: verifies every scan via `POST /v1/codes:verify` / `:verify-live`
+- Offline mode: "Download offline pack" caches `GET /v1/keys/public` + the event's
+  signed manifest; Ed25519 signatures verified in-browser (WebCrypto), roster checked
+  locally, FF2 freshness window enforced, local duplicate-admit tracking
+- Scan recording is queued locally and synced to `POST /v1/events/{id}/gate:scan`
+  when connectivity returns (idempotent on client_scan_id — retries are safe)
+- `gate:scan` now accepts internal serial, human serial (FF-…), or ticket id
+- `GET /v1/events` lists tenant events for scanner event selection
+- Big ADMIT / DENY / warning screen with sound + haptics; general/VIP lane selector
