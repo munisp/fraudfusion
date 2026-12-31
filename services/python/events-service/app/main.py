@@ -29,6 +29,7 @@ from . import credentials as cred_mod
 from . import escrow as escrow_mod
 from . import gate as gate_mod
 from . import hospitality as hosp_mod
+from . import importers as importers_mod
 from . import integrity as integrity_mod
 from . import network as network_mod
 from . import payroll as payroll_mod
@@ -285,6 +286,11 @@ class UnitCodeIssue(BaseModel):
 
 class CodeVerify(BaseModel):
     code: str = Field(min_length=8)
+
+
+class CsvImport(BaseModel):
+    csv: str = Field(min_length=1)
+    idempotency_key: str = Field(min_length=1, max_length=128)
 
 class PersonRegister(BaseModel):
     person_ref: str = Field(min_length=1)
@@ -1142,5 +1148,23 @@ def create_app() -> FastAPI:
     def code_verify(body: CodeVerify, tenant_id: str = Depends(_tenant),
                     db: Database = Depends(get_db)) -> dict[str, Any]:
         return codes_mod.verify_code(db, tenant_id=tenant_id, code=body.code)
+
+
+    # -- Round 47: bulk CSV importers + ops console ----------------------------
+
+    @app.post("/v1/imports/{kind}", dependencies=deps)
+    def import_csv(kind: str, body: CsvImport,
+                   tenant_id: str = Depends(_tenant),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return importers_mod.import_csv(db, tenant_id=tenant_id, kind=kind,
+                                        csv_text=body.csv,
+                                        idempotency_key=body.idempotency_key)
+
+    @app.get("/admin", include_in_schema=False)
+    def admin_console() -> Any:
+        from pathlib import Path
+        from fastapi.responses import HTMLResponse
+        html = (Path(__file__).parent / "admin_console.html").read_text()
+        return HTMLResponse(html)
 
     return app

@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FraudFusion Ops Console — Events & Commerce Integrity</title>
+<style>
+:root{--deep:#0C2A21;--primary:#123B2F;--accent:#B08D3E;--paper:#F7F3E8;--ink:#1A1A1A;--muted:#6B6B5E;--line:#D8D2C0;--bad:#8A2E2E;--good:#1F7A4D}
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;background:var(--paper);color:var(--ink)}
+header{background:var(--deep);color:var(--paper);padding:14px 20px;display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+header h1{font-size:17px}
+header .brand{color:var(--accent);font-size:11px;letter-spacing:.12em;text-transform:uppercase}
+header input{padding:7px 10px;border-radius:6px;border:1px solid var(--line);font-size:13px}
+header button{background:var(--accent);color:var(--deep);border:none;padding:8px 14px;border-radius:6px;font-weight:700;cursor:pointer}
+nav{display:flex;gap:6px;padding:10px 16px;background:var(--primary);flex-wrap:wrap}
+nav button{background:transparent;color:#cfe0d6;border:1px solid rgba(247,243,232,.25);padding:6px 12px;border-radius:999px;font-size:12px;cursor:pointer}
+nav button.active{background:var(--accent);color:var(--deep);border-color:var(--accent);font-weight:600}
+main{max-width:1000px;margin:0 auto;padding:18px 16px 60px}
+section{display:none}section.active{display:block}
+.card{background:#fff;border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:10px}
+.card h3{font-size:14px;margin-bottom:6px}
+.badge{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;background:#efece0;color:var(--muted)}
+.badge.new{background:#faf0dc;color:#8a6a1f}.badge.ack{background:#e8eef9;color:#2b4a7a}.badge.res{background:#e7f4ec;color:var(--good)}
+.badge.frozen,.badge.critical{background:#f9e3e3;color:var(--bad)}
+.badge.warning{background:#faf0dc;color:#8a6a1f}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:11px;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}
+button.mini{padding:4px 10px;font-size:12px;border-radius:6px;border:1px solid var(--line);background:#fff;cursor:pointer;margin-right:4px}
+button.mini:hover{border-color:var(--accent)}
+textarea{width:100%;min-height:120px;font-family:ui-monospace,monospace;font-size:12px;padding:10px;border:1px solid var(--line);border-radius:8px}
+input,select{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:13px;margin-right:8px;margin-bottom:8px}
+button.go{background:var(--accent);border:none;color:var(--deep);padding:9px 16px;border-radius:8px;font-weight:700;cursor:pointer}
+pre{background:#f4f1e6;padding:10px;border-radius:8px;font-size:12px;overflow:auto;white-space:pre-wrap}
+.hint{font-size:12px;color:var(--muted);margin-bottom:10px}
+</style>
+</head>
+<body>
+<header>
+  <div><div class="brand">FraudFusion</div><h1>Ops Console — Integrity Verticals</h1></div>
+  <input id="tok" type="password" placeholder="X-Internal-Token" size="22">
+  <input id="ten" placeholder="Tenant" value="acme" size="10">
+  <button onclick="saveCreds()">Connect</button>
+  <span id="conn" style="font-size:12px;color:#9AA79E"></span>
+</header>
+<nav>
+  <button data-t="alerts" class="active">Network alerts</button>
+  <button data-t="ghost">Payroll ghost report</button>
+  <button data-t="tips">Whistleblower tips</button>
+  <button data-t="schemes">Scheme review</button>
+  <button data-t="imports">Bulk imports</button>
+  <button data-t="verify">Verify codes</button>
+</nav>
+<main>
+<section id="s-alerts" class="active">
+  <p class="hint">Cross-vertical findings from the network sweep. Run a sweep, then work the queue. Resolved is terminal.</p>
+  <button class="go" onclick="sweep()">Run sweep</button>
+  <button class="go" style="background:#fff;border:1px solid var(--line)" onclick="loadAlerts()">Refresh</button>
+  <div id="alerts"></div>
+</section>
+<section id="s-ghost">
+  <p class="hint">Live ghost-worker report — continuous, not an annual audit.</p>
+  <button class="go" onclick="loadGhost()">Run report</button>
+  <div id="ghost"></div>
+</section>
+<section id="s-tips">
+  <p class="hint">Anonymous tip queue. Reporters hold only a passphrase; identity does not exist in the schema.</p>
+  <button class="go" onclick="loadTips()">Refresh</button>
+  <div id="tips"></div>
+</section>
+<section id="s-schemes">
+  <p class="hint">Look up a scheme by name, then run a Ponzi-signature assessment.</p>
+  <input id="scmName" placeholder="Scheme name">
+  <button class="go" onclick="lookupScheme()">Lookup</button>
+  <input id="scmId" placeholder="Scheme ID (scm_…)">
+  <button class="go" onclick="assessScheme()">Assess</button>
+  <pre id="schemeOut"></pre>
+</section>
+<section id="s-imports">
+  <p class="hint">Paste CSV (header row required). Replaying the same batch key never double-imports; rejected rows come back with reasons.</p>
+  <select id="impKind">
+    <option value="persons">payroll persons</option>
+    <option value="employments">payroll employments</option>
+    <option value="beneficiaries">aid beneficiaries</option>
+    <option value="scheme_flows">scheme flows</option>
+  </select>
+  <input id="impKey" placeholder="batch idempotency key">
+  <textarea id="impCsv" placeholder="person_ref,identity_raw,full_name&#10;EMP-1,NIN-...,Ada Obi"></textarea>
+  <button class="go" onclick="runImport()">Import batch</button>
+  <pre id="impOut"></pre>
+</section>
+<section id="s-verify">
+  <p class="hint">Verify any signed FF1 code (ticket QR or product unit) — signature plus live state.</p>
+  <textarea id="codeIn" placeholder="FF1.….…"></textarea>
+  <button class="go" onclick="verifyCode()">Verify</button>
+  <pre id="codeOut"></pre>
+</section>
+</main>
+<script>
+let tok=localStorage.ff_tok||"",ten=localStorage.ff_ten||"acme";
+document.getElementById('tok').value=tok;document.getElementById('ten').value=ten;
+function saveCreds(){tok=document.getElementById('tok').value;ten=document.getElementById('ten').value;localStorage.ff_tok=tok;localStorage.ff_ten=ten;loadAlerts();}
+function hdrs(){return {"X-Internal-Token":tok,"X-Tenant-ID":ten,"X-Staff-Id":"ops-console","Content-Type":"application/json"};}
+async function api(method,path,body){const r=await fetch(path,{method,headers:hdrs(),body:body?JSON.stringify(body):undefined});const j=await r.json().catch(()=>({}));j._status=r.status;return j;}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.remove('active'));b.classList.add('active');document.querySelectorAll('section').forEach(s=>s.classList.remove('active'));document.getElementById('s-'+b.dataset.t).classList.add('active');({alerts:loadAlerts,ghost:loadGhost,tips:loadTips})[b.dataset.t]?.();});
+async function loadAlerts(){const j=await api('GET','/v1/network/alerts');const el=document.getElementById('alerts');
+ if(j._status!==200){el.innerHTML='<pre>'+j._status+' '+(j.detail||'connect with a valid token')+'</pre>';return;}
+ el.innerHTML='<table><tr><th>Kind</th><th>Detail</th><th>Status</th><th></th></tr>'+j.alerts.map(a=>'<tr><td>'+a.kind+'</td><td><pre>'+JSON.stringify(a.detail)+'</pre></td><td><span class="badge '+(a.status==='new'?'new':a.status==='acknowledged'?'ack':'res')+'">'+a.status+'</span></td><td>'+(a.status!=='resolved'?'<button class="mini" onclick="updAlert(\''+a.id+'\',\'acknowledged\')">Ack</button><button class="mini" onclick="updAlert(\''+a.id+'\',\'resolved\')">Resolve</button>':'')+'</td></tr>').join('')+'</table>';
+ document.getElementById('conn').textContent=j.count+' alerts';}
+async function updAlert(id,st){await api('POST','/v1/network/alerts/'+id+':update',{status:st});loadAlerts();}
+async function sweep(){await api('POST','/v1/network:sweep');loadAlerts();}
+async function loadGhost(){const j=await api('GET','/v1/payroll/ghost-report');document.getElementById('ghost').innerHTML='<pre>'+JSON.stringify(j,null,2)+'</pre>';}
+async function loadTips(){const j=await api('GET','/v1/tips');const el=document.getElementById('tips');
+ if(j._status!==200){el.innerHTML='<pre>'+j._status+'</pre>';return;}
+ const tips=j.tips||j.items||[];
+ el.innerHTML='<table><tr><th>Category</th><th>Area</th><th>Body</th><th>Status</th><th></th></tr>'+tips.map(t=>'<tr><td>'+t.category+'</td><td>'+(t.subject_area||'')+'</td><td>'+t.body+'</td><td>'+t.status+'</td><td><button class="mini" onclick="updTip(\''+t.id+'\',\'under_review\')">Review</button><button class="mini" onclick="updTip(\''+t.id+'\',\'corroborated\')">Corroborate</button></td></tr>').join('')+'</table>';}
+async function updTip(id,st){await api('POST','/v1/tips/'+id+':update',{status:st});loadTips();}
+async function lookupScheme(){const j=await api('POST','/v1/schemes:lookup',{name:document.getElementById('scmName').value});document.getElementById('schemeOut').textContent=JSON.stringify(j,null,2);}
+async function assessScheme(){const j=await api('POST','/v1/schemes/'+document.getElementById('scmId').value+':assess');document.getElementById('schemeOut').textContent=JSON.stringify(j,null,2);}
+async function runImport(){const j=await api('POST','/v1/imports/'+document.getElementById('impKind').value,{csv:document.getElementById('impCsv').value,idempotency_key:document.getElementById('impKey').value||('batch-'+Date.now())});document.getElementById('impOut').textContent=JSON.stringify(j,null,2);}
+async function verifyCode(){const j=await api('POST','/v1/codes:verify',{code:document.getElementById('codeIn').value.trim()});document.getElementById('codeOut').textContent=JSON.stringify(j,null,2);}
+if(tok)loadAlerts();
+</script>
+</body>
+</html>
