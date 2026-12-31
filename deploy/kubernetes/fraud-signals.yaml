@@ -1,0 +1,28 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fraud-signals
+  namespace: fraudfusion-services
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fraud-signals
+  template:
+    metadata:
+      labels:
+        app: fraud-signals
+    spec:
+      containers:
+        - name: fraud-signals
+          image: ghcr.io/munisp/fraudfusion/fraud-signals:latest
+          ports:
+            - containerPort: 8900
+          envFrom:
+            - secretRef:
+                name: platform-secrets
+                optional: true
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8900

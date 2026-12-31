@@ -219,3 +219,19 @@ doc-verification, onboarding-service, backoffice-api (staff-only). doc-verificat
 deployable: Dockerfile + deploy/kubernetes/doc-verification.yaml + /api/v1/docs/*
 route. Mojaloop and OpenAppSec are NOT part of this platform (no references in the
 codebase) — payment switching stays with the core-banking lane.
+
+## Middleware consistency enforcement (Round 57)
+
+Consistency is now enforced by tests (test_round57_middleware_consistency.py), not prose:
+every service with a Dockerfile must have a k8s manifest (or be covered by the
+collective python-detectors.yaml); every public-facing service must be APISIX-routed;
+every public route must carry auth + rate limit unless it documents an
+auth_exemption_reason; every workflow in temporal-workflows.yaml must map to a real
+registered activity.
+
+Gaps closed this round: k8s manifests for backoffice-api, events-consumer,
+webhook-service, kg-qa, fraud-signals; privileged-route guard — imports, refund
+decisions, withdrawal decisions, workflow runs, analytics publish/export now require
+X-Staff-Role: manager|admin (403 otherwise) as the pre-Permify enforcement layer;
+scripts/run_workflows.py executes temporal-workflows.yaml via POST /v1/workflows:run
+as the honest bridge until the Temporal worker binds the activities.

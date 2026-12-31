@@ -35,7 +35,7 @@ def client(db):
 
 def H(tenant="acme", staff="staff-1"):
     return {"X-Internal-Token": TOKEN, "X-Tenant-ID": tenant,
-            "X-Staff-Id": staff}
+            "X-Staff-Id": staff, "X-Staff-Role": "admin"}
 
 
 def _png(kind: str) -> bytes:
@@ -213,6 +213,15 @@ class TestWorkflows:
         r = client.post("/v1/workflows:run", headers=H(),
                         json={"activity": "nope"})
         assert r.status_code == 422
+
+    def test_privileged_routes_reject_non_manager(self, client):
+        no_role = {"X-Internal-Token": TOKEN, "X-Tenant-ID": "acme",
+                   "X-Staff-Id": "intern-1", "X-Staff-Role": "viewer"}
+        r = client.post("/v1/workflows:run", headers=no_role,
+                        json={"activity": "scheme_freeze_review"})
+        assert r.status_code == 403
+        r2 = client.post("/v1/analytics:publish", headers=no_role)
+        assert r2.status_code == 403
 
 
 class TestGatewayCoverage:

@@ -81,6 +81,21 @@ def _tenant(x_tenant_id: Optional[str] = Header(default=None)) -> str:
     return t
 
 
+def _privileged(
+        x_staff_id: Optional[str] = Header(default=None),
+        x_staff_role: Optional[str] = Header(default=None)) -> str:
+    """Privileged actions (imports, dual-control decisions, workflow runs,
+    analytics publishing) require a manager/admin role header. This is the
+    pre-Permify enforcement layer: deny by default, honest about the seam."""
+    if not x_staff_id:
+        raise HTTPException(status_code=400, detail="X-Staff-Id required")
+    if (x_staff_role or "").lower() not in ("manager", "admin"):
+        raise HTTPException(
+            status_code=403,
+            detail="privileged action requires staff role manager|admin")
+    return x_staff_id
+
+
 def _staff(x_staff_id: Optional[str] = Header(default=None)) -> str:
     s = (x_staff_id or "").strip()
     if not s:
@@ -643,7 +658,7 @@ def create_app() -> FastAPI:
     @app.post("/v1/refunds/{refund_id}:decide", dependencies=deps)
     def decide(refund_id: str, body: RefundDecision,
                tenant_id: str = Depends(_tenant),
-               staff_id: str = Depends(_staff),
+               staff_id: str = Depends(_privileged),
                db: Database = Depends(get_db)) -> dict[str, Any]:
         return tickets_mod.decide_refund(
             db, tenant_id=tenant_id, refund_id=refund_id,
@@ -1315,6 +1330,7 @@ def create_app() -> FastAPI:
 
     @app.post("/v1/imports/{kind}", dependencies=deps)
     def import_csv(kind: str, body: CsvImport,
+                   staff_id: str = Depends(_privileged),
                    tenant_id: str = Depends(_tenant),
                    db: Database = Depends(get_db)) -> dict[str, Any]:
         return importers_mod.import_csv(db, tenant_id=tenant_id, kind=kind,
@@ -1614,7 +1630,7 @@ def create_app() -> FastAPI:
     @app.post("/v1/withdrawals/{withdrawal_id}:decide", dependencies=deps)
     def withdrawal_decide(withdrawal_id: str, body: WithdrawalDecision,
                           tenant_id: str = Depends(_tenant),
-                          staff_id: str = Depends(_staff),
+                          staff_id: str = Depends(_privileged),
                           db: Database = Depends(get_db)) -> dict[str, Any]:
         return warehouse_mod.decide_withdrawal(
             db, tenant_id=tenant_id, withdrawal_id=withdrawal_id,
@@ -1632,7 +1648,8 @@ def create_app() -> FastAPI:
         return {"pending": row["pending"], "total": row["total"]}
 
     @app.post("/v1/analytics:publish", dependencies=deps)
-    def outbox_publish(tenant_id: str = Depends(_tenant),
+    def outbox_publish(staff_id: str = Depends(_privileged),
+                       tenant_id: str = Depends(_tenant),
                        db: Database = Depends(get_db)) -> dict[str, Any]:
         try:
             sender = publisher_mod.KafkaSender()
@@ -1641,7 +1658,9 @@ def create_app() -> FastAPI:
         return publisher_mod.publish_pending(db, sender=sender)
 
     @app.post("/v1/analytics:export", dependencies=deps)
-    def lakehouse_export(body: dict, tenant_id: str = Depends(_tenant),
+    def lakehouse_export(body: dict,
+                         staff_id: str = Depends(_privileged),
+                         tenant_id: str = Depends(_tenant),
                          db: Database = Depends(get_db)) -> dict[str, Any]:
         out_dir = str(body.get("out_dir") or "")
         if not out_dir:
@@ -1652,7 +1671,8 @@ def create_app() -> FastAPI:
     # -- Round 53/54: workflow activities + AI/ML/CV detection ---------------
 
     @app.post("/v1/workflows:run", dependencies=deps)
-    def workflow_run(body: dict, tenant_id: str = Depends(_tenant),
+    def workflow_run(body: dict, staff_id: str = Depends(_privileged),
+                     tenant_id: str = Depends(_tenant),
                      db: Database = Depends(get_db)) -> dict[str, Any]:
         activities = {
             "escalate_stale_refund_holds":

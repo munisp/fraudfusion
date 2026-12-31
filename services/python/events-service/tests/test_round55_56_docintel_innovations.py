@@ -35,7 +35,7 @@ def client(db):
 
 def H(tenant="acme", staff="staff-1"):
     return {"X-Internal-Token": TOKEN, "X-Tenant-ID": tenant,
-            "X-Staff-Id": staff}
+            "X-Staff-Id": staff, "X-Staff-Role": "admin"}
 
 
 class TestMiddlewareConsistency:

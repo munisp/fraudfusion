@@ -40,7 +40,7 @@ def client(db):
 
 def H(tenant="acme-events", staff="staff-1"):
     return {"X-Internal-Token": TOKEN, "X-Tenant-ID": tenant,
-            "X-Staff-Id": staff}
+            "X-Staff-Id": staff, "X-Staff-Role": "admin"}
 
 
 def make_event(client, capacity=100):

@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kg-qa
+  namespace: fraudfusion-services
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kg-qa
+  template:
+    metadata:
+      labels:
+        app: kg-qa
+    spec:
+      containers:
+        - name: kg-qa
+          image: ghcr.io/munisp/fraudfusion/kg-qa:latest
+          ports:
+            - containerPort: 8093
+          envFrom:
+            - secretRef:
+                name: platform-secrets
+                optional: true
+          readinessProbe:
+            httpGet:
+              path: /v1/kgqa/health
+              port: 8093
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kg-qa
+  namespace: fraudfusion-services
+spec:
+  selector:
+    app: kg-qa
+  ports:
+    - port: 8093
+      targetPort: 8093

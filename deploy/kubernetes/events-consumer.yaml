@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: events-consumer
+  namespace: fraudfusion-services
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: events-consumer
+  template:
+    metadata:
+      labels:
+        app: events-consumer
+    spec:
+      containers:
+        - name: events-consumer
+          image: ghcr.io/munisp/fraudfusion/events-consumer:latest
+          ports:
+            - containerPort: 8090
+          envFrom:
+            - secretRef:
+                name: platform-secrets
+                optional: true
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8090
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: events-consumer
+  namespace: fraudfusion-services
+spec:
+  selector:
+    app: events-consumer
+  ports:
+    - port: 8090
+      targetPort: 8090

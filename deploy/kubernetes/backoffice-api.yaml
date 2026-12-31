@@ -1,0 +1,40 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backoffice-api
+  namespace: fraudfusion-services
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: backoffice-api
+  template:
+    metadata:
+      labels:
+        app: backoffice-api
+    spec:
+      containers:
+        - name: backoffice-api
+          image: ghcr.io/munisp/fraudfusion/backoffice-api:latest
+          ports:
+            - containerPort: 8087
+          envFrom:
+            - secretRef:
+                name: platform-secrets
+                optional: true
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8087
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backoffice-api
+  namespace: fraudfusion-services
+spec:
+  selector:
+    app: backoffice-api
+  ports:
+    - port: 8087
+      targetPort: 8087
