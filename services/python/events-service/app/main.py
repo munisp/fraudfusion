@@ -22,11 +22,14 @@ from typing import Any, Optional
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from . import escrow as escrow_mod
 from . import gate as gate_mod
 from . import hospitality as hosp_mod
+from . import integrity as integrity_mod
 from . import tickets as tickets_mod
 from . import transfers as transfers_mod
 from . import vendors as vendors_mod
+from . import whistleblower as wb_mod
 from .db import Database, get_db
 
 
@@ -180,6 +183,54 @@ class CallbackRecord(BaseModel):
     contact_source: str = Field(min_length=1)
     beneficiary_match: bool
     decision: str = Field(min_length=1)
+
+
+class TipSubmit(BaseModel):
+    category: str = Field(min_length=1)
+    subject_area: str = Field(min_length=1)
+    body: str = Field(min_length=20)
+
+
+class TipStatusCheck(BaseModel):
+    passphrase: str = Field(min_length=8)
+
+
+class TipUpdate(BaseModel):
+    status: str = Field(min_length=1)
+    reviewer_note: str = Field(default="")
+
+
+class EscrowCreate(BaseModel):
+    buyer_ref: str = Field(min_length=1)
+    seller_ref: str = Field(min_length=1)
+    amount_kobo: int = Field(gt=0)
+    condition_desc: str = Field(min_length=1)
+    idempotency_key: str = Field(min_length=1, max_length=128)
+    currency: str = Field(default="NGN", max_length=8)
+
+
+class DisputeRequest(BaseModel):
+    reason: str = Field(min_length=1)
+
+
+class ResolveRequest(BaseModel):
+    resolution: str = Field(min_length=1)      # released | refunded
+
+
+class MintUnits(BaseModel):
+    count: int = Field(ge=1, le=1_000_000)
+
+
+class VerifyUnit(BaseModel):
+    unit_code: str = Field(min_length=1)
+
+
+class InventoryCount(BaseModel):
+    counted_qty: int = Field(ge=0)
+
+
+class BundleCompile(BaseModel):
+    case_ref: str = Field(min_length=1)
 
 
 def create_app() -> FastAPI:
@@ -417,5 +468,127 @@ def create_app() -> FastAPI:
     def trace_lot(lot_id: str, tenant_id: str = Depends(_tenant),
                   db: Database = Depends(get_db)) -> dict[str, Any]:
         return hosp_mod.trace_lot(db, tenant_id=tenant_id, lot_id=lot_id)
+
+    # -- confidential whistleblowing (no staff identity on submit/status) --
+
+    @app.post("/v1/tips", dependencies=deps)
+    def submit_tip(body: TipSubmit, tenant_id: str = Depends(_tenant),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return wb_mod.submit_tip(db, tenant_id=tenant_id,
+                                 category=body.category,
+                                 subject_area=body.subject_area,
+                                 body=body.body)
+
+    @app.post("/v1/tips/{tip_id}:status", dependencies=deps)
+    def tip_status(tip_id: str, body: TipStatusCheck,
+                   tenant_id: str = Depends(_tenant),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return wb_mod.check_tip_status(db, tenant_id=tenant_id, tip_id=tip_id,
+                                       passphrase=body.passphrase)
+
+    @app.get("/v1/tips", dependencies=deps)
+    def list_tips(status: str | None = None,
+                  tenant_id: str = Depends(_tenant),
+                  staff_id: str = Depends(_staff),
+                  db: Database = Depends(get_db)) -> dict[str, Any]:
+        return wb_mod.list_tips(db, tenant_id=tenant_id, status=status)
+
+    @app.post("/v1/tips/{tip_id}:update", dependencies=deps)
+    def update_tip(tip_id: str, body: TipUpdate,
+                   tenant_id: str = Depends(_tenant),
+                   staff_id: str = Depends(_staff),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return wb_mod.update_tip(db, tenant_id=tenant_id, tip_id=tip_id,
+                                 status=body.status,
+                                 reviewer_note=body.reviewer_note,
+                                 reviewer=staff_id)
+
+    # -- digital escrow ---------------------------------------------------
+
+    @app.post("/v1/escrows", dependencies=deps)
+    def create_escrow(body: EscrowCreate, tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return escrow_mod.create_escrow(
+            db, tenant_id=tenant_id, buyer_ref=body.buyer_ref,
+            seller_ref=body.seller_ref, amount_kobo=body.amount_kobo,
+            condition_desc=body.condition_desc,
+            idempotency_key=body.idempotency_key, currency=body.currency)
+
+    @app.post("/v1/escrows/{escrow_id}:confirm-delivery", dependencies=deps)
+    def confirm_delivery(escrow_id: str, tenant_id: str = Depends(_tenant),
+                         staff_id: str = Depends(_staff),
+                         db: Database = Depends(get_db)) -> dict[str, Any]:
+        return escrow_mod.confirm_delivery(db, tenant_id=tenant_id,
+                                           escrow_id=escrow_id,
+                                           confirmed_by=staff_id)
+
+    @app.post("/v1/escrows/{escrow_id}:refund", dependencies=deps)
+    def refund_escrow(escrow_id: str, body: DisputeRequest,
+                      tenant_id: str = Depends(_tenant),
+                      db: Database = Depends(get_db)) -> dict[str, Any]:
+        return escrow_mod.refund_escrow(db, tenant_id=tenant_id,
+                                        escrow_id=escrow_id,
+                                        reason=body.reason)
+
+    @app.post("/v1/escrows/{escrow_id}:dispute", dependencies=deps)
+    def dispute_escrow(escrow_id: str, body: DisputeRequest,
+                       tenant_id: str = Depends(_tenant),
+                       staff_id: str = Depends(_staff),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return escrow_mod.dispute_escrow(db, tenant_id=tenant_id,
+                                         escrow_id=escrow_id,
+                                         disputed_by=staff_id,
+                                         reason=body.reason)
+
+    @app.post("/v1/escrows/{escrow_id}:resolve", dependencies=deps)
+    def resolve_escrow(escrow_id: str, body: ResolveRequest,
+                       tenant_id: str = Depends(_tenant),
+                       staff_id: str = Depends(_staff),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return escrow_mod.resolve_dispute(db, tenant_id=tenant_id,
+                                          escrow_id=escrow_id,
+                                          resolution=body.resolution,
+                                          resolved_by=staff_id)
+
+    # -- product authentication & inventory counts -------------------------
+
+    @app.post("/v1/lots/{lot_id}/units:mint", dependencies=deps)
+    def mint_units(lot_id: str, body: MintUnits,
+                   tenant_id: str = Depends(_tenant),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return integrity_mod.mint_unit_codes(db, tenant_id=tenant_id,
+                                             lot_id=lot_id, count=body.count)
+
+    @app.post("/v1/units:verify", dependencies=deps)
+    def verify_unit(body: VerifyUnit, tenant_id: str = Depends(_tenant),
+                    db: Database = Depends(get_db)) -> dict[str, Any]:
+        return integrity_mod.verify_unit(db, tenant_id=tenant_id,
+                                         unit_code=body.unit_code)
+
+    @app.post("/v1/lots/{lot_id}:count", dependencies=deps)
+    def record_count(lot_id: str, body: InventoryCount,
+                     tenant_id: str = Depends(_tenant),
+                     staff_id: str = Depends(_staff),
+                     db: Database = Depends(get_db)) -> dict[str, Any]:
+        return integrity_mod.record_count(db, tenant_id=tenant_id,
+                                          lot_id=lot_id,
+                                          counted_qty=body.counted_qty,
+                                          counted_by=staff_id)
+
+    # -- insurance evidence bundles ----------------------------------------
+
+    @app.post("/v1/evidence-bundles", dependencies=deps)
+    def compile_bundle(body: BundleCompile, tenant_id: str = Depends(_tenant),
+                       staff_id: str = Depends(_staff),
+                       db: Database = Depends(get_db)) -> dict[str, Any]:
+        return integrity_mod.compile_evidence_bundle(
+            db, tenant_id=tenant_id, case_ref=body.case_ref,
+            compiled_by=staff_id)
+
+    @app.get("/v1/evidence-bundles/{bundle_id}", dependencies=deps)
+    def get_bundle(bundle_id: str, tenant_id: str = Depends(_tenant),
+                   db: Database = Depends(get_db)) -> dict[str, Any]:
+        return integrity_mod.get_evidence_bundle(db, tenant_id=tenant_id,
+                                                 bundle_id=bundle_id)
 
     return app
