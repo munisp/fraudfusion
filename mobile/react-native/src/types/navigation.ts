@@ -16,6 +16,7 @@ export type MainTabParamList = {
   Dashboard: undefined;
   KYC: undefined;
   Documents: undefined;
+  Verify: undefined;
   Alerts: undefined;
   Profile: undefined;
 };

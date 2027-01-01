@@ -114,6 +114,7 @@ def public_payee_lookup(db: Database, *, code: str) -> dict[str, Any]:
         return {"verdict": "reject",
                 "detail": "code not valid for this venue"}
     return {"verdict": "payee_ok", "merchant_name": term["merchant_name"],
+            "merchant_id": term["merchant_id"],
             "stall_ref": term["stall_ref"], "terminal_label": term["label"],
             "event_id": term["event_id"], "terminal_id": term["id"],
             "tenant_id": tenant_id}

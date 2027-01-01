@@ -400,3 +400,31 @@ Six features closing the consumer+merchant trust gaps (Nigeria-first):
    persisted per device.
 
 Tests: `tests/test_round64_trust.py` (13). Suite: 247/247.
+
+## Round 65 — world-class UI/UX + WhatsApp channel
+
+**WhatsApp** (`GET/POST /v1/whatsapp`, Cloud API webhook): verify codes,
+receipt checks (fake-alert defense), merchant standing with trust score,
+agent trust cards, menu fallback. Status callbacks safely ignored; webhook
+handshake honors FF_WHATSAPP_VERIFY_TOKEN when set. Every lookup feeds
+metrics + outbox like USSD.
+
+**Unified design system** across consumer surfaces: shared tokens
+(deep green #0C2A21 / gold accent #B08D3E, glass cards, verdict rings,
+large-type verdicts, gradient CTAs, haptic-friendly press states) applied
+to /verify and /pay rebuilds; /verifier PWA and /transparency match.
+
+**Transparency page** (`GET /transparency`): public dashboard rendering the
+live metrics API — trust through radical visibility.
+
+**Native mobile**: new `VerifyCodeScreen` (React Native) + public
+`VerificationService` (logged-out verification by design — a buyer
+verifying a ticket must not need an account), registered as a Verify tab.
+4+3 jest tests; full RN suite 51/51. NOTE: the repo's global 100% coverage
+gate and FieldReportScreen tsc errors are PRE-EXISTING (61.8% baseline
+without our screen; our screen is 100% statements/lines).
+
+**Fix folded in**: /v1/public/pay now returns merchant_id — without it the
+/pay page's confirm flow could not function.
+
+Tests: `tests/test_round65_channels_ui.py` (10). Suite: 257/257.

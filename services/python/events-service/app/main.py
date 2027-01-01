@@ -64,6 +64,7 @@ from . import ussd as ussd_mod
 from . import metrics as metrics_mod
 from . import reputation as reputation_mod
 from . import agents as agents_mod
+from . import whatsapp as whatsapp_mod
 from . import tickets as tickets_mod
 from . import transfers as transfers_mod
 from . import vendors as vendors_mod
@@ -2090,5 +2091,41 @@ def create_app() -> FastAPI:
                                  ) -> dict[str, Any]:
         return escrow_mod.release_with_code(
             db, tenant_id=tenant_id, code=str(body.get("code", "")))
+
+    # -- Round 65: WhatsApp channel + transparency page -----------------------
+
+    @app.get("/v1/whatsapp")
+    def whatsapp_verify_hook(request: Request) -> Any:
+        """WhatsApp Cloud API webhook verification handshake."""
+        from fastapi.responses import PlainTextResponse
+        challenge = request.query_params.get("hub.challenge", "")
+        expected = os.environ.get("FF_WHATSAPP_VERIFY_TOKEN", "")
+        token = request.query_params.get("hub.verify_token", "")
+        if expected and token != expected:
+            raise HTTPException(status_code=403, detail="bad verify token")
+        return PlainTextResponse(challenge)
+
+    @app.post("/v1/whatsapp")
+    def whatsapp_inbound(body: dict,
+                         db: Database = Depends(get_db)) -> dict[str, Any]:
+        """Inbound WhatsApp messages -> text replies. The deployment layer
+        sends these via the Cloud API; we return the reply text per message
+        so the channel logic is fully testable here."""
+        replies = []
+        for msg in whatsapp_mod.extract_messages(body):
+            replies.append({
+                "to": msg["from"],
+                "text": whatsapp_mod.handle_message(
+                    db, tenant_id=str(body.get("tenant_id") or "default"),
+                    sender=msg["from"], text=msg["text"])})
+        return {"replies": replies, "handled": len(replies)}
+
+    @app.get("/transparency", include_in_schema=False)
+    def transparency_page(request: Request) -> Any:
+        ratelimit_mod.check(request, "verify")
+        from pathlib import Path
+        from fastapi.responses import HTMLResponse
+        html = (Path(__file__).parent / "transparency.html").read_text()
+        return HTMLResponse(html)
 
     return app

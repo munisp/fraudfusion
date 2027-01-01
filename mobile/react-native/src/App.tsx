@@ -38,6 +38,7 @@ import SettingsScreen from './screens/SettingsScreen';
 import NotificationsScreen from './screens/NotificationsScreen';
 import VideoKYCScreen from './screens/VideoKYCScreen';
 import FraudAlertsScreen from './screens/FraudAlertsScreen';
+import VerifyCodeScreen from './screens/VerifyCodeScreen';
 
 // Services
 import { initializeApp } from './services/AppService';
@@ -109,6 +110,11 @@ function MainTabs() {
         name="Documents"
         component={DocumentListScreen}
         options={{ title: 'Documents' }}
+      />
+      <Tab.Screen
+        name="Verify"
+        component={VerifyCodeScreen}
+        options={{ title: 'Verify' }}
       />
       <Tab.Screen
         name="Alerts"

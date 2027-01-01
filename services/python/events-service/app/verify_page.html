@@ -3,68 +3,118 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FraudFusion — Ticket Verification</title>
+<meta name="theme-color" content="#0C2A21">
+<title>FraudFusion Verify — official ticket check</title>
 <style>
-  * { box-sizing: border-box; margin: 0; }
-  body { font-family: system-ui, sans-serif; background: #101418; color: #eee;
-         min-height: 100vh; display: flex; flex-direction: column; }
-  header { padding: 14px; background: #1a2129; font-size: 14px; }
-  #card { flex: 1; display: flex; flex-direction: column; align-items: center;
-          justify-content: center; text-align: center; padding: 24px; gap: 10px; }
-  .big { font-size: clamp(36px, 10vw, 72px); font-weight: 800; letter-spacing: 1px; }
-  .sub { font-size: 16px; opacity: .9; max-width: 520px; line-height: 1.5; }
-  .ok { color: #35d07f; } .bad { color: #ff6b5e; } .warn { color: #ffcf5c; }
-  #box { width: 100%; max-width: 560px; padding: 16px; }
-  #box input { width: 100%; padding: 12px; font-size: 14px; border-radius: 8px;
-    border: 1px solid #333; background: #242c36; color: #eee; }
-  #box button { margin-top: 10px; width: 100%; padding: 12px; font-size: 16px;
-    border: 0; border-radius: 8px; background: #0e7a3d; color: #fff; }
-  footer { padding: 12px; font-size: 12px; color: #7c8a99; text-align: center; }
+  :root {
+    --deep:#0C2A21; --primary:#123B2F; --accent:#B08D3E; --accent-2:#D9B65C;
+    --paper:#F7F3E8; --ink:#101418; --muted:#8a93a0;
+    --ok:#22c07a; --bad:#ff5c4d; --warn:#ffc24d;
+    --glass:rgba(255,255,255,.06); --line:rgba(255,255,255,.12);
+  }
+  * { box-sizing:border-box; margin:0; }
+  body {
+    font-family:'Inter',system-ui,-apple-system,sans-serif;
+    background:radial-gradient(1200px 800px at 80% -10%, #1a4a3a 0%, var(--deep) 55%, #081a14 100%);
+    color:#f2f5f3; min-height:100vh; display:flex; flex-direction:column;
+  }
+  header { padding:16px 20px; display:flex; align-items:center; gap:10px; }
+  .logo { width:30px;height:30px;border-radius:8px;background:var(--accent);
+    display:grid;place-items:center;color:var(--deep);font-weight:900;font-size:15px; }
+  header strong { font-size:15px; letter-spacing:.02em; }
+  header span { font-size:12px; color:var(--muted); }
+  main { flex:1; display:flex; flex-direction:column; align-items:center;
+         justify-content:center; padding:20px; gap:18px; }
+  .verdict-card {
+    width:100%; max-width:480px; background:var(--glass);
+    border:1px solid var(--line); border-radius:24px; padding:36px 24px;
+    text-align:center; backdrop-filter:blur(12px);
+    box-shadow:0 24px 60px rgba(0,0,0,.35);
+  }
+  .ring { width:96px;height:96px;border-radius:50%;margin:0 auto 18px;
+    display:grid;place-items:center;font-size:40px;
+    border:3px solid var(--line); transition:all .3s; }
+  .ring.ok   { border-color:var(--ok);   color:var(--ok);
+               box-shadow:0 0 40px rgba(34,192,122,.35); }
+  .ring.bad  { border-color:var(--bad);  color:var(--bad);
+               box-shadow:0 0 40px rgba(255,92,77,.35); }
+  .ring.warn { border-color:var(--warn); color:var(--warn);
+               box-shadow:0 0 40px rgba(255,194,77,.3); }
+  .big { font-size:clamp(30px,8vw,44px); font-weight:800; letter-spacing:.02em; }
+  .big.ok{color:var(--ok)} .big.bad{color:var(--bad)} .big.warn{color:var(--warn)}
+  .sub { margin-top:10px; font-size:15px; color:#c8d2cc; line-height:1.55;
+         max-width:400px; margin-inline:auto; }
+  .input-card { width:100%; max-width:480px; background:var(--glass);
+    border:1px solid var(--line); border-radius:18px; padding:14px; }
+  .input-card input { width:100%; padding:14px; font-size:15px;
+    border-radius:12px; border:1px solid var(--line);
+    background:rgba(0,0,0,.25); color:#f2f5f3; outline:none; }
+  .input-card input:focus { border-color:var(--accent-2); }
+  .input-card button { margin-top:10px; width:100%; padding:15px;
+    font-size:16px; font-weight:700; border:0; border-radius:12px;
+    background:linear-gradient(135deg,var(--accent),var(--accent-2));
+    color:var(--deep); cursor:pointer; transition:transform .08s; }
+  .input-card button:active { transform:scale(.98); }
+  footer { padding:16px; font-size:12px; color:var(--muted);
+           text-align:center; line-height:1.5; }
 </style>
 </head>
 <body>
-<header><strong>FraudFusion Verify</strong> — official ticket check</header>
-<div id="card">
-  <div class="big" id="verdict">…</div>
-  <div class="sub" id="detail"></div>
-</div>
-<div id="box">
-  <input id="code" placeholder="Paste the FF1.… code from the ticket">
-  <button onclick="check()">Verify ticket</button>
-</div>
+<header>
+  <div class="logo">F</div>
+  <div><strong>FraudFusion Verify</strong><br>
+  <span>official ticket &amp; product check</span></div>
+</header>
+<main>
+  <div class="verdict-card">
+    <div class="ring" id="ring">✓</div>
+    <div class="big" id="verdict">READY</div>
+    <div class="sub" id="detail">Paste the code from your ticket, or open this
+      page from a scanned QR.</div>
+  </div>
+  <div class="input-card">
+    <input id="code" placeholder="Paste the FF1.… code here"
+           autocomplete="off" autocapitalize="off" spellcheck="false">
+    <button onclick="check()">Verify now</button>
+  </div>
+</main>
 <footer>The verdict comes from the FraudFusion server — never from the QR
-code itself. A genuine ticket shows GENUINE with its live state.</footer>
+code itself.<br>A genuine ticket shows GENUINE with its live state.</footer>
 <script>
 const $ = id => document.getElementById(id);
 const VERDICTS = {
-  admit: ["GENUINE", "ok", "Valid ticket — currently sold and not yet used."],
-  not_sold_yet: ["NOT YET SOLD", "warn", "Real ticket, but it has not been sold. Do not accept it."],
-  already_scanned: ["ALREADY USED", "bad", "This ticket was already admitted. A second copy is circulating."],
-  refund_held: ["REFUND PENDING", "warn", "This ticket is under a refund hold."],
-  reject_refunded: ["REFUNDED", "bad", "This ticket was refunded. Do not accept it."],
-  reject_voided: ["VOID", "bad", "This ticket was voided by the organizer."],
-  reject: ["COUNTERFEIT", "bad", "Signature or record check failed — this is not a genuine ticket."],
-  genuine: ["GENUINE", "ok", "Authentic product unit."],
-  stop_sale: ["RECALLED", "bad", "This product lot has been recalled or isolated."],
-  suspicious_clone_pattern: ["SUSPECT", "warn", "This code has been scanned suspiciously many times."]
+  admit: ["GENUINE","ok","✓","Valid ticket — sold, and not yet used."],
+  not_sold_yet: ["NOT YET SOLD","warn","!","Real ticket, but never sold. Do not accept it."],
+  already_scanned: ["ALREADY USED","bad","✕","This ticket was already admitted — a second copy is circulating."],
+  refund_held: ["REFUND PENDING","warn","!","This ticket is under a refund hold."],
+  reject_refunded: ["REFUNDED","bad","✕","This ticket was refunded. Do not accept it."],
+  reject_voided: ["VOID","bad","✕","This ticket was voided by the organizer."],
+  reject: ["COUNTERFEIT","bad","✕","Signature or record check failed — not a genuine item."],
+  genuine: ["GENUINE","ok","✓","Authentic product unit."],
+  stop_sale: ["RECALLED","bad","✕","This product lot has been recalled."],
+  suspicious_clone_pattern: ["SUSPECT","warn","!","This code has been scanned suspiciously many times."]
 };
+function paint(v, detail) {
+  $("ring").className = "ring " + v[1]; $("ring").textContent = v[2];
+  $("verdict").textContent = v[0]; $("verdict").className = "big " + v[1];
+  $("detail").textContent = detail;
+}
 async function run(code) {
-  $("verdict").textContent = "…"; $("verdict").className = "big";
-  $("detail").textContent = "";
+  paint(["CHECKING","warn","…"], "Contacting the verification service…");
   try {
     const r = await fetch("/v1/public/verify?code=" + encodeURIComponent(code));
     const d = await r.json();
     const v = VERDICTS[d.verdict] || VERDICTS.reject;
-    $("verdict").textContent = v[0]; $("verdict").className = "big " + v[1];
-    $("detail").textContent = d.detail || v[2];
+    paint(v, d.detail || v[3]);
   } catch (e) {
-    $("verdict").textContent = "UNVERIFIED"; $("verdict").className = "big warn";
-    $("detail").textContent = "Verification service unreachable — try again.";
+    paint(["UNVERIFIED","warn","?"],
+          "Verification service unreachable — check your connection and retry.");
   }
 }
 function check() { const c = $("code").value.trim(); if (c) run(c); }
+$("code").addEventListener("keydown", e => { if (e.key === "Enter") check(); });
 const q = new URLSearchParams(location.search).get("code");
-if (q) { $("code").value = q; run(q); } else { $("verdict").textContent = "READY"; }
+if (q) { $("code").value = q; run(q); }
 </script>
 </body>
 </html>

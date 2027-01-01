@@ -3,44 +3,95 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0C2A21">
 <title>FraudFusion Pay — confirm before you pay</title>
 <style>
-  * { box-sizing: border-box; margin: 0; }
-  body { font-family: system-ui, sans-serif; background: #101418; color: #eee;
-         min-height: 100vh; display: flex; flex-direction: column; }
-  header { padding: 14px; background: #1a2129; font-size: 14px; }
-  #card { flex: 1; display: flex; flex-direction: column; align-items: center;
-          justify-content: center; text-align: center; padding: 24px; gap: 10px; }
-  .merchant { font-size: clamp(28px, 8vw, 48px); font-weight: 800; }
-  .meta { font-size: 16px; opacity: .85; }
-  .ok { color: #35d07f; } .bad { color: #ff6b5e; }
-  #paybox { width: 100%; max-width: 520px; padding: 16px; display: none; }
-  #paybox input { width: 100%; padding: 12px; font-size: 18px; border-radius: 8px;
-    border: 1px solid #333; background: #242c36; color: #eee; }
-  #paybox button { margin-top: 10px; width: 100%; padding: 14px; font-size: 17px;
-    border: 0; border-radius: 8px; }
-  #confirmBtn { background: #0e7a3d; color: #fff; }
-  #reportBtn { background: transparent; color: #ff6b5e;
-    border: 1px solid #ff6b5e !important; }
-  footer { padding: 12px; font-size: 12px; color: #7c8a99; text-align: center; }
+  :root {
+    --deep:#0C2A21; --accent:#B08D3E; --accent-2:#D9B65C;
+    --muted:#8a93a0; --ok:#22c07a; --bad:#ff5c4d;
+    --glass:rgba(255,255,255,.06); --line:rgba(255,255,255,.12);
+  }
+  * { box-sizing:border-box; margin:0; }
+  body {
+    font-family:'Inter',system-ui,-apple-system,sans-serif;
+    background:radial-gradient(1200px 800px at 80% -10%, #1a4a3a 0%, var(--deep) 55%, #081a14 100%);
+    color:#f2f5f3; min-height:100vh; display:flex; flex-direction:column;
+  }
+  header { padding:16px 20px; display:flex; align-items:center; gap:10px; }
+  .logo { width:30px;height:30px;border-radius:8px;background:var(--accent);
+    display:grid;place-items:center;color:var(--deep);font-weight:900; }
+  header span { font-size:12px; color:var(--muted); }
+  main { flex:1; display:flex; flex-direction:column; align-items:center;
+         justify-content:center; padding:20px; gap:18px; }
+  .card { width:100%; max-width:480px; background:var(--glass);
+    border:1px solid var(--line); border-radius:24px; padding:32px 24px;
+    text-align:center; backdrop-filter:blur(12px);
+    box-shadow:0 24px 60px rgba(0,0,0,.35); }
+  .eyebrow { font-size:11px; letter-spacing:.14em; text-transform:uppercase;
+    color:var(--muted); margin-bottom:10px; }
+  .merchant { font-size:clamp(26px,7.5vw,40px); font-weight:800;
+    letter-spacing:.01em; }
+  .merchant.ok { color:var(--ok); } .merchant.bad { color:var(--bad); }
+  .meta { margin-top:8px; font-size:14px; color:#c8d2cc; }
+  .badge { display:inline-block; margin-top:14px; font-size:12px;
+    padding:4px 12px; border-radius:999px; border:1px solid var(--ok);
+    color:var(--ok); }
+  #paybox { width:100%; max-width:480px; display:none; }
+  #paybox .card { padding:20px; }
+  #amount { width:100%; padding:16px; font-size:24px; font-weight:700;
+    text-align:center; border-radius:12px; border:1px solid var(--line);
+    background:rgba(0,0,0,.25); color:#f2f5f3; outline:none; }
+  #amount:focus { border-color:var(--accent-2); }
+  .btn { margin-top:12px; width:100%; padding:16px; font-size:16px;
+    font-weight:700; border:0; border-radius:12px; cursor:pointer;
+    transition:transform .08s; }
+  .btn:active { transform:scale(.98); }
+  #confirmBtn { background:linear-gradient(135deg,var(--accent),var(--accent-2));
+    color:var(--deep); }
+  #reportBtn { background:transparent; color:var(--bad);
+    border:1px solid var(--bad); font-weight:600; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%);
+    background:#12312a; border:1px solid var(--line); padding:12px 20px;
+    border-radius:12px; font-size:14px; display:none; max-width:90vw; }
+  footer { padding:16px; font-size:12px; color:var(--muted);
+           text-align:center; line-height:1.5; }
 </style>
 </head>
 <body>
-<header><strong>FraudFusion Pay</strong> — server-verified merchant</header>
-<div id="card">
-  <div class="merchant" id="merchant">…</div>
-  <div class="meta" id="meta"></div>
-</div>
-<div id="paybox">
-  <input id="amount" type="number" min="1" placeholder="Amount (NGN)">
-  <button id="confirmBtn" onclick="confirmPay()">Confirm payment</button>
-  <button id="reportBtn" onclick="reportWrong()">This is not the merchant I expected</button>
-</div>
+<header>
+  <div class="logo">F</div>
+  <div><strong>FraudFusion Pay</strong><br>
+  <span>server-verified merchant — never trust the sticker</span></div>
+</header>
+<main>
+  <div class="card">
+    <div class="eyebrow">You are paying</div>
+    <div class="merchant" id="merchant">Checking…</div>
+    <div class="meta" id="meta"></div>
+    <div class="badge" id="badge" style="display:none">✓ Server-verified</div>
+  </div>
+  <div id="paybox">
+    <div class="card">
+      <input id="amount" type="number" min="1" inputmode="numeric"
+             placeholder="₦ Amount">
+      <button class="btn" id="confirmBtn" onclick="confirmPay()">
+        Confirm payment</button>
+      <button class="btn" id="reportBtn" onclick="reportWrong()">
+        ⚠ This is not the merchant I expected</button>
+    </div>
+  </div>
+</main>
+<div id="toast"></div>
 <footer>The merchant name above comes from the FraudFusion server — never
-from the QR sticker. If the name is wrong, stop and tap the report button.</footer>
+from the QR sticker.<br>If the name is wrong, stop and tap the report button.</footer>
 <script>
 const $ = id => document.getElementById(id);
 let payee = null;
+function toast(msg, bad) {
+  const t = $("toast"); t.textContent = msg; t.style.display = "block";
+  t.style.borderColor = bad ? "var(--bad)" : "var(--ok)";
+  setTimeout(() => t.style.display = "none", 4000);
+}
 async function load(code) {
   try {
     const r = await fetch("/v1/public/pay?code=" + encodeURIComponent(code));
@@ -48,7 +99,7 @@ async function load(code) {
     if (d.verdict !== "payee_ok") {
       $("merchant").textContent = "DO NOT PAY";
       $("merchant").className = "merchant bad";
-      $("meta").textContent = d.detail || "This code is not a registered merchant.";
+      $("meta").textContent = d.detail || "Not a registered merchant code.";
       return;
     }
     payee = d;
@@ -56,38 +107,43 @@ async function load(code) {
     $("merchant").className = "merchant ok";
     $("meta").textContent = `Stall ${d.stall_ref}` +
       (d.terminal_label ? ` · ${d.terminal_label}` : "");
+    $("badge").style.display = "inline-block";
     $("paybox").style.display = "block";
+    $("amount").focus();
   } catch (e) {
-    $("merchant").textContent = "UNVERIFIED";
+    $("merchant").textContent = "UNAVAILABLE";
     $("merchant").className = "merchant bad";
-    $("meta").textContent = "Service unreachable — do not pay yet.";
+    $("meta").textContent = "Verification service unreachable — do not pay until it loads.";
   }
 }
 async function confirmPay() {
-  const amt = Number($("amount").value);
-  if (!payee || !amt || amt <= 0) return;
-  const r = await fetch("/v1/public/pay/confirm", { method: "POST",
-    headers: {"Content-Type": "application/json"},
+  const amt = parseFloat($("amount").value);
+  if (!payee || !amt || amt <= 0) { toast("Enter a valid amount", true); return; }
+  const r = await fetch("/v1/public/pay/confirm", {
+    method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ terminal_id: payee.terminal_id,
-      merchant_id: payee.merchant_id, tenant_id: payee.tenant_id,
-      amount_kobo: Math.round(amt * 100) }) });
+      merchant_id: payee.merchant_id ?? payee.merchant_id,
+      tenant_id: payee.tenant_id, amount_kobo: Math.round(amt * 100) }) });
   const d = await r.json();
-  $("merchant").textContent = r.ok ? "CONFIRMED" : "FAILED";
-  $("merchant").className = "merchant " + (r.ok ? "ok" : "bad");
-  $("meta").textContent = r.ok ? `Payment ${d.payment_id} recorded.`
-                               : (d.detail || "Could not record payment.");
+  if (d.status === "confirmed")
+    toast(`₦${amt.toLocaleString()} confirmed to ${payee.merchant_name}`);
+  else toast(d.detail || "Could not confirm", true);
 }
 async function reportWrong() {
   if (!payee) return;
-  await fetch("/v1/public/pay/report-wrong-merchant", { method: "POST",
-    headers: {"Content-Type": "application/json"},
+  await fetch("/v1/public/pay/report-wrong-merchant", {
+    method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ terminal_id: payee.terminal_id,
       merchant_id: payee.merchant_id, tenant_id: payee.tenant_id }) });
-  $("meta").textContent = "Reported — staff will inspect this stall's QR now.";
+  toast("Reported. Staff will inspect this stall — do not pay.");
+  $("paybox").style.display = "none";
 }
 const q = new URLSearchParams(location.search).get("code");
-if (q) load(q); else { $("merchant").textContent = "NO CODE";
-  $("meta").textContent = "Open this page by scanning a merchant QR."; }
+if (q) load(q); else {
+  $("merchant").textContent = "NO CODE";
+  $("merchant").className = "merchant bad";
+  $("meta").textContent = "Open this page by scanning the merchant's payment QR.";
+}
 </script>
 </body>
 </html>

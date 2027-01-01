@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0C2A21">
+<title>FraudFusion Transparency — live public metrics</title>
+<style>
+  :root { --deep:#0C2A21; --accent:#B08D3E; --accent-2:#D9B65C;
+    --muted:#8a93a0; --ok:#22c07a; --bad:#ff5c4d;
+    --glass:rgba(255,255,255,.06); --line:rgba(255,255,255,.12); }
+  * { box-sizing:border-box; margin:0; }
+  body { font-family:'Inter',system-ui,sans-serif;
+    background:radial-gradient(1200px 800px at 80% -10%, #1a4a3a 0%, var(--deep) 55%, #081a14 100%);
+    color:#f2f5f3; min-height:100vh; }
+  header { padding:20px; display:flex; align-items:center; gap:10px; }
+  .logo { width:30px;height:30px;border-radius:8px;background:var(--accent);
+    display:grid;place-items:center;color:var(--deep);font-weight:900; }
+  main { max-width:860px; margin:0 auto; padding:10px 20px 60px; }
+  h1 { font-size:clamp(24px,5vw,34px); font-weight:800; }
+  .lede { color:#c8d2cc; margin-top:8px; font-size:15px; line-height:1.55; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr));
+    gap:14px; margin-top:26px; }
+  .stat { background:var(--glass); border:1px solid var(--line);
+    border-radius:18px; padding:20px; backdrop-filter:blur(12px); }
+  .stat .n { font-size:clamp(26px,5vw,36px); font-weight:800;
+    font-variant-numeric:tabular-nums; }
+  .stat .l { font-size:12px; color:var(--muted); margin-top:6px;
+    text-transform:uppercase; letter-spacing:.1em; }
+  .stat.good .n { color:var(--ok); } .stat.bad .n { color:var(--bad); }
+  .note { margin-top:26px; font-size:12.5px; color:var(--muted);
+    line-height:1.6; }
+  #tenantBar { display:flex; gap:10px; margin-top:20px; }
+  #tenantBar input { flex:1; padding:12px; border-radius:12px;
+    border:1px solid var(--line); background:rgba(0,0,0,.25);
+    color:#f2f5f3; }
+  #tenantBar button { padding:12px 18px; border:0; border-radius:12px;
+    font-weight:700; background:linear-gradient(135deg,var(--accent),var(--accent-2));
+    color:var(--deep); cursor:pointer; }
+</style>
+</head>
+<body>
+<header><div class="logo">F</div>
+  <div><strong>FraudFusion Transparency</strong><br>
+  <span style="font-size:12px;color:var(--muted)">live, verifiable public metrics</span></div>
+</header>
+<main>
+  <h1>Trust, in public.</h1>
+  <p class="lede">Every number below is a live count from the operational
+  ledger or a counter bumped by the code path that did the work. No
+  estimates, no marketing math — recompute them yourself via the API.</p>
+  <div id="tenantBar">
+    <input id="tenant" placeholder="tenant id (e.g. acme)">
+    <button onclick="load()">Load</button>
+  </div>
+  <div class="grid" id="grid"></div>
+  <p class="note" id="note"></p>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+function stat(n, l, cls) {
+  return `<div class="stat ${cls||''}"><div class="n">${n}</div><div class="l">${l}</div></div>`;
+}
+async function load() {
+  const t = $("tenant").value.trim(); if (!t) return;
+  const r = await fetch("/v1/public/transparency?tenant=" + encodeURIComponent(t));
+  const d = await r.json();
+  $("grid").innerHTML =
+    stat(d.verifications_served.toLocaleString(), "verifications served") +
+    stat(d.verdicts_genuine.toLocaleString(), "genuine verdicts", "good") +
+    stat(d.frauds_blocked.toLocaleString(), "frauds blocked", "bad") +
+    stat(d.ussd_verifications.toLocaleString(), "USSD verifications") +
+    stat("₦" + (d.escrows.value_protected_kobo/100).toLocaleString(),
+         "escrow value protected") +
+    stat(d.escrows.released.toLocaleString(), "escrows released", "good") +
+    stat(d.merchants.active.toLocaleString(), "active merchants", "good") +
+    stat(d.merchants.suspended.toLocaleString(), "suspended merchants", "bad") +
+    stat(d.swap_reports.total.toLocaleString(), "swap reports") +
+    stat(d.trust_agents_active.toLocaleString(), "trust agents active");
+  $("note").textContent = "Methodology: " + d.methodology +
+    " — tenant " + d.tenant_id + ", as of " + new Date().toLocaleString();
+}
+const q = new URLSearchParams(location.search).get("tenant");
+if (q) { $("tenant").value = q; load(); }
+</script>
+</body>
+</html>
