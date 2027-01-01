@@ -60,6 +60,10 @@ from . import payments as payments_mod
 from . import identity as identity_mod
 from . import ratelimit as ratelimit_mod
 from . import pii as pii_mod
+from . import ussd as ussd_mod
+from . import metrics as metrics_mod
+from . import reputation as reputation_mod
+from . import agents as agents_mod
 from . import tickets as tickets_mod
 from . import transfers as transfers_mod
 from . import vendors as vendors_mod
@@ -1829,7 +1833,14 @@ def create_app() -> FastAPI:
             tenant = payload["tn"]
         except Exception:
             raise HTTPException(status_code=422, detail="malformed code")
-        return codes_mod.verify_code(db, tenant_id=tenant, code=code)
+        v = codes_mod.verify_code(db, tenant_id=tenant, code=code)
+        metrics_mod.bump(db, tenant_id=tenant, metric="verify.served")
+        metrics_mod.bump(
+            db, tenant_id=tenant,
+            metric="verify.genuine" if v.get("signature") == "valid"
+                   and v.get("verdict") in ("admit", "genuine", "payee_ok")
+                   else "verify.rejected")
+        return v
 
     @app.get("/verify", include_in_schema=False)
     def verify_page(request: Request) -> Any:
@@ -1867,7 +1878,14 @@ def create_app() -> FastAPI:
     def public_pay(code: str, request: Request,
                    db: Database = Depends(get_db)) -> dict[str, Any]:
         ratelimit_mod.check(request, "pay")
-        return payments_mod.public_payee_lookup(db, code=code)
+        v = payments_mod.public_payee_lookup(db, code=code)
+        tenant = v.get("tenant_id")
+        if tenant:
+            metrics_mod.bump(db, tenant_id=tenant, metric="pay.served")
+            if v.get("verdict") != "payee_ok":
+                metrics_mod.bump(db, tenant_id=tenant,
+                                 metric="pay.rejected")
+        return v
 
     @app.post("/v1/public/pay/confirm")
     def public_pay_confirm(body: dict, request: Request,
@@ -2003,5 +2021,74 @@ def create_app() -> FastAPI:
         from fastapi.responses import Response
         svg = (Path(__file__).parent / "verifier_icon.svg").read_text()
         return Response(svg, media_type="image/svg+xml")
+
+    # -- Round 64: trust layer for low-trust markets -------------------------
+
+    @app.post("/v1/ussd")
+    def ussd_webhook(body: dict, db: Database = Depends(get_db)) -> Any:
+        """Africa's-Talking-style USSD webhook: sessionId, phoneNumber,
+        text -> plain-text CON/END response. Feature-phone users get the
+        same fraud verdicts as the PWA. Tenant via body or default header."""
+        from fastapi.responses import PlainTextResponse
+        tenant = str(body.get("tenant_id") or "default")
+        return PlainTextResponse(ussd_mod.handle_ussd(
+            db, session_id=str(body.get("sessionId", "")),
+            phone=str(body.get("phoneNumber", "")),
+            text=str(body.get("text", "")), tenant_id=tenant))
+
+    @app.get("/v1/public/transparency")
+    def transparency_json(tenant: str, request: Request,
+                          db: Database = Depends(get_db)) -> dict[str, Any]:
+        ratelimit_mod.check(request, "verify")
+        return metrics_mod.dashboard(db, tenant_id=tenant)
+
+    @app.get("/v1/public/merchants/{merchant_id}/reputation")
+    def merchant_reputation(merchant_id: str, tenant: str,
+                            request: Request,
+                            db: Database = Depends(get_db)) -> dict[str, Any]:
+        ratelimit_mod.check(request, "verify")
+        return reputation_mod.merchant_reputation(
+            db, tenant_id=tenant, merchant_id=merchant_id)
+
+    @app.post("/v1/agents", dependencies=deps)
+    def agent_enroll(body: dict, tenant_id: str = Depends(_tenant),
+                     staff_id: str = Depends(_privileged),
+                     db: Database = Depends(get_db)) -> dict[str, Any]:
+        return agents_mod.enroll_agent(
+            db, tenant_id=tenant_id, name=str(body.get("name", "")),
+            location=body.get("location"), phone=body.get("phone"),
+            enrolled_by=staff_id)
+
+    @app.post("/v1/public/agents/{agent_id}:attest")
+    def agent_attest(agent_id: str, body: dict, request: Request,
+                     db: Database = Depends(get_db)) -> dict[str, Any]:
+        ratelimit_mod.check(request, "verify")
+        return agents_mod.attest(
+            db, tenant_id=str(body.get("tenant_id", "")),
+            agent_id=agent_id, kind=str(body.get("kind", "")),
+            subject_ref=body.get("subject_ref"))
+
+    @app.get("/v1/public/agents/{agent_id}")
+    def agent_public_card(agent_id: str, tenant: str, request: Request,
+                          db: Database = Depends(get_db)) -> dict[str, Any]:
+        ratelimit_mod.check(request, "verify")
+        return agents_mod.public_agent(db, tenant_id=tenant,
+                                       agent_id=agent_id)
+
+    @app.post("/v1/escrows/{escrow_id}:collection-code", dependencies=deps)
+    def escrow_collection_code(escrow_id: str,
+                               tenant_id: str = Depends(_tenant),
+                               db: Database = Depends(get_db)
+                               ) -> dict[str, Any]:
+        return escrow_mod.issue_collection_code(
+            db, tenant_id=tenant_id, escrow_id=escrow_id)
+
+    @app.post("/v1/escrows:release-with-code")
+    def escrow_release_with_code(body: dict,
+                                 tenant_id: str = Depends(_tenant),
+                                 db: Database = Depends(get_db)
+                                 ) -> dict[str, Any]:
+        return escrow_mod.release_with_code(
+            db, tenant_id=tenant_id, code=str(body.get("code", "")))
 
     return app

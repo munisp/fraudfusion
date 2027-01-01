@@ -49,6 +49,59 @@ def create_escrow(db: Database, *, tenant_id: str, buyer_ref: str,
     return {"escrow_id": eid, "state": "funded", "replayed": False}
 
 
+def issue_collection_code(db: Database, *, tenant_id: str,
+                          escrow_id: str) -> dict[str, Any]:
+    """Buyer-protection for market collection: the buyer gets a signed
+    collection code at funding time; at pickup the SELLER scans it to
+    release the funds. The code is bound to the escrow id and amount, so a
+    code from another deal (or a forged one) can never release this one."""
+    from . import codes as codes_mod
+    esc = _get(db, tenant_id, escrow_id)
+    if esc["state"] != "funded":
+        raise HTTPException(status_code=409,
+                            detail=f"escrow is {esc['state']}, not funded")
+    if not esc["collection_code"]:
+        code = codes_mod._sign(db, tenant_id, "receipt", escrow_id,
+                               extra={"amt": int(esc["amount_kobo"]),
+                                      "cur": esc["currency"]})
+        db.execute(
+            "UPDATE ev_escrows SET collection_code = :c WHERE id = :id",
+            {"c": code, "id": escrow_id})
+        esc["collection_code"] = code
+    return {"escrow_id": escrow_id,
+            "collection_code": esc["collection_code"],
+            "format": "FF1.ed25519"}
+
+
+def release_with_code(db: Database, *, tenant_id: str,
+                      code: str) -> dict[str, Any]:
+    """Seller-side release: verify the collection code's signature AND its
+    binding, then run the same guarded release as confirm_delivery. A
+    photocopied code is fine (pickup is physical); a forged one fails."""
+    from . import codes as codes_mod
+    try:
+        v = codes_mod.verify_code(db, tenant_id=tenant_id, code=code)
+    except HTTPException:
+        raise HTTPException(status_code=403, detail="forged collection code")
+    if v["signature"] != "valid":
+        raise HTTPException(status_code=403, detail="forged collection code")
+    import json
+    _, body, _ = code.split(".")
+    payload = json.loads(codes_mod._b64d(body))
+    if payload.get("t") != "receipt":
+        raise HTTPException(status_code=422,
+                            detail="not a collection code")
+    esc = _get(db, tenant_id, payload["id"])
+    if esc["collection_code"] != code:
+        raise HTTPException(status_code=403,
+                            detail="code does not match this escrow")
+    if int(payload.get("amt", -1)) != int(esc["amount_kobo"]):
+        raise HTTPException(status_code=403,
+                            detail="amount binding mismatch")
+    return confirm_delivery(db, tenant_id=tenant_id, escrow_id=esc["id"],
+                            confirmed_by="collection-code")
+
+
 def _get(db: Database, tenant_id: str, escrow_id: str) -> dict:
     row = db.query_one(
         "SELECT * FROM ev_escrows WHERE id = :id AND tenant_id = :t",

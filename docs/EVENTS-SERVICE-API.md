@@ -369,3 +369,34 @@ Anyone can now verify a FraudFusion code on their own phone, offline:
   localStorage so the verifier works with zero connectivity afterwards.
 
 Tests: `tests/test_round63_verifier_pwa.py` (8). Suite: 234/234.
+
+## Round 64 — trust layer for low-trust markets
+
+Six features closing the consumer+merchant trust gaps (Nigeria-first):
+
+1. **USSD channel** (`POST /v1/ussd`, Africa's-Talking-style): feature-phone
+   users verify tickets/products/payees, payment receipts (fake-alert
+   defense), and merchant standing via plain-text menus. Every lookup feeds
+   the transparency metrics and outbox.
+2. **Transparency dashboard** (`GET /v1/public/transparency`): live counts —
+   verifications served, frauds blocked, escrow value protected, merchants
+   active/suspended, swap reports, trust agents. Counters bumped by the code
+   paths that did the work; no estimates.
+3. **Merchant reputation ledger** (`GET /v1/public/merchants/{id}/reputation`):
+   0–100 score computed live from operational records and hash-chained
+   events — verified payments, clean escrows, corroborated-only fraud
+   deductions. Uncorroborated smears never dent a merchant.
+4. **Buyer-protection escrow, collection codes**: `POST
+   /v1/escrows/{id}:collection-code` issues an FF1 code bound to escrow id +
+   amount; `POST /v1/escrows:release-with-code` verifies signature AND
+   binding then runs the guarded release. Forged codes get 403, money stays
+   funded.
+5. **Community trust agents** (`POST /v1/agents` privileged; public
+   `:attest` + `GET /v1/public/agents/{id}`): POS agents / market heads get
+   a verifiable public trust card — assisted verifications, endorsements.
+   Phones stored as keyed HMAC, never raw.
+6. **Local-language verifier**: the /verifier PWA now speaks English,
+   Naija Pidgin, Hausa, Yorùbá and Igbo (verdict titles + tagline),
+   persisted per device.
+
+Tests: `tests/test_round64_trust.py` (13). Suite: 247/247.

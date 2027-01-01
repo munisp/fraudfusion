@@ -26,8 +26,12 @@
 </style>
 </head>
 <body>
-<h1>FraudFusion Verifier</h1>
-<p>Scan a ticket, product or payment QR. Works <b>offline</b> once opened.</p>
+<select id="lang" style="float:right;margin-top:1rem">
+  <option value="en">English</option><option value="pcm">Naija (Pidgin)</option>
+  <option value="ha">Hausa</option><option value="yo">Yorùbá</option><option value="ig">Igbo</option>
+</select>
+<h1 id="title">FraudFusion Verifier</h1>
+<p id="tagline"></p>
 
 <video id="cam" playsinline muted></video>
 <textarea id="manual" placeholder="…or paste the code here (FF1.…)"></textarea>
@@ -41,6 +45,39 @@ live state (already used / refunded / voided) is checked too.</small>
 
 <script>
 const $ = id => document.getElementById(id);
+
+// Round 64: local-language verdicts — a verdict in your own language
+// converts better than any security feature.
+const I18N = {
+  en:  { title:"FraudFusion Verifier", tag:"Scan a ticket, product or payment QR. Works offline once opened.",
+         genuine:"GENUINE", fake:"COUNTERFEIT", revoked:"DO NOT TRUST",
+         stale:"STALE CODE", notcode:"NOT A FRAUDFUSION CODE",
+         wrongIssuer:"WRONG ISSUER", unknownKey:"UNKNOWN KEY — go online once" },
+  pcm: { title:"FraudFusion Checker", tag:"Scan ticket, product or payment QR. E go work even without network after first load.",
+         genuine:"CORRECT — E REAL", fake:"FAKE — NO GREE!", revoked:"NO TRUST AM",
+         stale:"OLD CODE (screenshot?)", notcode:"DIS NO BE FRAUDFUSION CODE",
+         wrongIssuer:"NA ANOTHER ISSUER SIGN AM", unknownKey:"KEY NEVER LOAD — browse small first" },
+  ha:  { title:"Mai Tantancewa na FraudFusion", tag:"Duba tikiti, kaya ko QR na biya. Yana aiki ba da intanet bayan lodi na farko.",
+         genuine:"INGANTACCE", fake:"FAKE — KARYA NE", revoked:"KADA KA AMINTA",
+         stale:"TSOHON CODE", wrongIssuer:"WANI MAFIKI NE YA FITAR", notcode:"WANNAN BA CODE NA FRAUDFUSION BA NE",
+         unknownKey:"BA A SAN KEY BA — ka je online sau daya" },
+  yo:  { title:"Olufọwọsi FraudFusion", tag:"Ṣayẹwo tiketi, ọja tabi QR isanwo. O n ṣiṣẹ laisi intanẹti lẹyin igba akọkọ.",
+         genuine:"ỌTỌ́Ọ́ NI", fake:"IRÓ NI — MAṢE GBA", revoked:"MAṢE GBÉKÉLÉ",
+         stale:"CODE ATIJỌ", notcode:"EYI KI IṢE CODE FRAUDFUSION", wrongIssuer:"OLUFUNNISỌẸ̀ MIRAN NI",
+         unknownKey:"A KO MO KEY — lọ online lẹẹkan" },
+  ig:  { title:"Onye Nleba FraudFusion", tag:"Nyochaa tiketi, ngwaahịa ma ọ bụ QR ịkwụ ụgwọ. Ọ na-arụ ọrụ n'enweghị ịntanetị mgbe mbụ.",
+         genuine:"EZIOKWU", fake:"AJỌ̀ — EKWESỊGHỊ", revoked:"ATỤKWALAGHỊ EGGERE",
+         stale:"CODE OCHIE", notcode:"NKE A ABỤGHỊ CODE FRAUDFUSION", wrongIssuer:"ONYE MMWEPỤTA ỌZỌ",
+         unknownKey:"AMAGHỊ KEY — bila online otu ugboro" }
+};
+let lang = localStorage.getItem("ff_verifier_lang") || "en";
+function T(k){ return (I18N[lang] && I18N[lang][k]) || I18N.en[k] || k; }
+function applyLang(){
+  document.getElementById("title").textContent = T("title");
+  document.getElementById("tagline").textContent = T("tag");
+  localStorage.setItem("ff_verifier_lang", lang);
+}
+
 const b64url = t => Uint8Array.from(atob(t.replace(/-/g,"+").replace(/_/g,"/") +
   "=".repeat((4 - t.length % 4) % 4)), c => c.charCodeAt(0));
 
@@ -83,29 +120,29 @@ function show(cls, title, detail) {
 async function verify(raw) {
   const parts = raw.trim().split(".");
   if (parts.length !== 3 || !["FF1","FF2"].includes(parts[0]))
-    return show("bad", "NOT A FRAUDFUSION CODE", "This QR was not issued by this platform.");
+    return show("bad", T("notcode"), "This QR was not issued by this platform.");
   let payload;
   try { payload = JSON.parse(new TextDecoder().decode(b64url(parts[1]))); }
   catch { return show("bad", "MALFORMED CODE", "The payload does not decode."); }
 
   if (tenant && payload.tn !== tenant)
-    return show("bad", "WRONG ISSUER", "Signed by a different tenant than expected.");
+    return show("bad", T("wrongIssuer"), "Signed by a different tenant than expected.");
   if (!tenant) { tenant = payload.tn; refreshKeys(); }
 
   const key = await pubKey(payload.k);
-  if (key === null)  return show("warn", "UNKNOWN KEY — go online once",
+  if (key === null)  return show("warn", T("unknownKey"),
     "This code's signing key isn't cached on this device yet.");
   if (key === "revoked")
-    return show("bad", "DO NOT TRUST", "The signing key was revoked — treat this code as suspect.");
+    return show("bad", T("revoked"), "The signing key was revoked — treat this code as suspect.");
 
   const ok = await crypto.subtle.verify({ name: "Ed25519" }, key,
     b64url(parts[2]), new TextEncoder().encode(parts[1]));
-  if (!ok) return show("bad", "COUNTERFEIT", "Signature invalid — forged or tampered.");
+  if (!ok) return show("bad", T("fake"), "Signature invalid — forged or tampered.");
 
   if (parts[0] === "FF2") {
     const w = Math.floor(Date.now() / 1000 / 120);
     if (typeof payload.w !== "number" || Math.abs(w - payload.w) > 1)
-      return show("bad", "STALE CODE", "Looks like a screenshot — live codes rotate every 2 minutes.");
+      return show("bad", T("stale"), "Looks like a screenshot — live codes rotate every 2 minutes.");
   }
 
   // Online: also check live state (already used / refunded / voided).
@@ -118,9 +155,7 @@ async function verify(raw) {
         live.detail || "The code is genuine but its live state needs attention.");
   } catch (e) { /* offline verdict stands on the signature alone */ }
 
-  const label = { ticket: "GENUINE TICKET", unit: "GENUINE PRODUCT",
-                  payee: "VERIFIED PAYEE", delegate: "GENUINE DELEGATE PASS",
-                  receipt: "GENUINE RECEIPT" }[payload.t] || "GENUINE";
+  const label = T("genuine") + (payload.t ? " — " + payload.t.toUpperCase() : "");
   show("ok", label, "Signature verified on-device" +
        (navigator.onLine ? " + live state checked." : " (offline — live state not checked)."));
 }
@@ -144,6 +179,8 @@ async function startCam() {
 
 $("go").onclick = () => verify($("manual").value);
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/verifier-sw.js");
+$("lang").value = lang; applyLang();
+$("lang").onchange = e => { lang = e.target.value; applyLang(); };
 refreshKeys(); startCam();
 </script>
 </body>
